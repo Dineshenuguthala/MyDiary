@@ -259,11 +259,47 @@ export function isSafeImageDataUrl(url: string): boolean {
   return /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(url.trim());
 }
 
+function hasPageContent(p: DiaryPageData): boolean {
+  const txt = JSON.stringify(p.contentJson ?? {});
+  return (
+    txt.length > 90 ||
+    (p.handwritingStrokes?.length ?? 0) > 0 ||
+    (p.images?.length ?? 0) > 0 ||
+    (p.stickyNotes?.length ?? 0) > 0
+  );
+}
+
+export function deduplicatePagesByNumber(pages: DiaryPageData[]): DiaryPageData[] {
+  const byNum = new Map<number, DiaryPageData>();
+  for (const raw of pages) {
+    const p: DiaryPageData = {
+      ...raw,
+      handwritingStrokes: raw.handwritingStrokes ?? [],
+      images: raw.images ?? [],
+      stickyNotes: raw.stickyNotes ?? [],
+    };
+    const existing = byNum.get(p.pageNumber);
+    if (!existing) {
+      byNum.set(p.pageNumber, p);
+      continue;
+    }
+    const existingHas = hasPageContent(existing);
+    const candidateHas = hasPageContent(p);
+    if (
+      (!existingHas && candidateHas) ||
+      (existingHas === candidateHas && new Date(p.updatedAt) > new Date(existing.updatedAt))
+    ) {
+      byNum.set(p.pageNumber, p);
+    }
+  }
+  return Array.from(byNum.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+}
+
 export function ensureEvenPages(
   pages: DiaryPageData[],
   meta: DiaryMetadata
 ): DiaryPageData[] {
-  const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  const sorted = deduplicatePagesByNumber(pages);
   if (sorted.length === 0) return sorted;
   if (sorted.length % 2 === 0) return sorted;
   const last = sorted[sorted.length - 1];
@@ -284,14 +320,17 @@ export async function loadLocalBookState(): Promise<{
   voiceNotes: VoiceNoteMeta[];
 }> {
   const metas = await idbGetAll<DiaryMetadata>(STORES.meta);
-  const rawPages = (await idbGetAll<DiaryPageData>(STORES.pages)).sort(
-    (a, b) => a.pageNumber - b.pageNumber
-  );
-  const pages: DiaryPageData[] = rawPages.map((p) => ({
-    ...p,
-    images: p.images ?? [],
-    stickyNotes: p.stickyNotes ?? [],
-  }));
+  const rawPages = await idbGetAll<DiaryPageData>(STORES.pages);
+  const pages = deduplicatePagesByNumber(rawPages);
+  // Prune any duplicate-pageNumber rows left in IndexedDB
+  if (pages.length !== rawPages.length) {
+    const keepIds = new Set(pages.map((p) => p.id));
+    for (const rp of rawPages) {
+      if (!keepIds.has(rp.id)) {
+        await idbDelete(STORES.pages, rp.id);
+      }
+    }
+  }
   const entries = await idbGetAll<DiaryEntry>(STORES.entries);
   const voiceNotes = await idbGetAll<VoiceNoteMeta>(STORES.voiceNotes);
 

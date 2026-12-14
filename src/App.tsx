@@ -72,6 +72,35 @@ import type {
   WritingMode,
 } from './types/diary';
 
+const PENDING_SYNC_KEY = 'vellum_pending_cloud_sync';
+
+function readPendingCloudSync(): boolean {
+  try {
+    return localStorage.getItem(PENDING_SYNC_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePendingCloudSync(pending: boolean): void {
+  try {
+    if (pending) {
+      localStorage.setItem(PENDING_SYNC_KEY, '1');
+    } else {
+      localStorage.removeItem(PENDING_SYNC_KEY);
+    }
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
+function isNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (err instanceof TypeError) return true;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /failed to fetch|network|timeout|abort|offline|load failed|HTTP 50\d/i.test(msg);
+}
+
 function computeResponsiveLayout(stableHeight?: number): {
   isPortrait: boolean;
   closedScale: number;
@@ -155,8 +184,13 @@ export function App() {
 
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const syncDebounceRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryAttemptRef = useRef(0);
   const syncInFlightRef = useRef<Promise<void> | null>(null);
   const syncQueuedRef = useRef(false);
+  const localVersionRef = useRef(0);
+  const dirtySyncRef = useRef(readPendingCloudSync());
+  const flushSyncRef = useRef<() => void>(() => {});
   const viewportTrackerRef = useRef({
     width: typeof window !== 'undefined' ? window.innerWidth : 1024,
     maxPortraitHeight: typeof window !== 'undefined' ? window.innerHeight : 768,
@@ -252,6 +286,8 @@ export function App() {
       const execute = async () => {
         do {
           syncQueuedRef.current = false;
+          const syncStartVersion = localVersionRef.current;
+          dirtySyncRef.current = false;
           const prevPageCount = pagesRef.current.length;
           const driveSession = await getValidGoogleSession();
           const supabase = getSupabaseClient();
@@ -259,6 +295,14 @@ export function App() {
 
           if (!driveSession && !supaSession) {
             setSyncStatus('local-only');
+            return;
+          }
+
+          if (typeof navigator !== 'undefined' && !navigator.onLine) {
+            dirtySyncRef.current = true;
+            writePendingCloudSync(true);
+            setSyncStatus('offline');
+            setSyncError('Offline — changes are saved locally and will sync automatically when online.');
             return;
           }
 
@@ -281,7 +325,10 @@ export function App() {
                 pages: ensureEvenPages(driveMerged.pages, driveMerged.meta),
                 voiceNotes: driveMerged.voiceNotes,
               };
-              await persistMergedBookLocally(normalizedDrive);
+              // Only persist/overwrite local state if no newer local edits occurred mid-flight
+              if (localVersionRef.current === syncStartVersion) {
+                await persistMergedBookLocally(normalizedDrive);
+              }
               currentSnapshot = normalizedDrive;
               setGoogleEmail(driveMerged.email);
               setDriveFolderId(driveMerged.folderId);
@@ -302,18 +349,65 @@ export function App() {
             }
 
             if (anySynced) {
-              const shouldNavigate =
-                currentSnapshot.pages.length !== prevPageCount ||
-                activePageRef.current > currentSnapshot.pages.length;
-              applySyncedSnapshotToUi(currentSnapshot, shouldNavigate);
-              setSyncStatus('synced');
+              if (localVersionRef.current !== syncStartVersion) {
+                // User typed/edited while sync was in flight: preserve Drive IDs on latest pages and re-sync
+                const syncedPageById = new Map(currentSnapshot.pages.map((p) => [p.id, p]));
+                const patchedPages = pagesRef.current.map((lp) => {
+                  const sp = syncedPageById.get(lp.id);
+                  if (!sp) return lp;
+                  const spImgById = new Map((sp.images ?? []).map((i) => [i.id, i]));
+                  return {
+                    ...lp,
+                    readableDriveFileId: lp.readableDriveFileId ?? sp.readableDriveFileId,
+                    images: (lp.images ?? []).map((img) => ({
+                      ...img,
+                      driveFileId: img.driveFileId ?? spImgById.get(img.id)?.driveFileId,
+                    })),
+                  };
+                });
+                pagesRef.current = patchedPages;
+                setPages(patchedPages);
+                dirtySyncRef.current = true;
+                writePendingCloudSync(true);
+                syncQueuedRef.current = true;
+              } else {
+                retryAttemptRef.current = 0;
+                if (retryTimerRef.current) {
+                  window.clearTimeout(retryTimerRef.current);
+                  retryTimerRef.current = null;
+                }
+                writePendingCloudSync(false);
+                applySyncedSnapshotToUi(
+                  currentSnapshot,
+                  currentSnapshot.pages.length !== prevPageCount ||
+                    activePageRef.current > currentSnapshot.pages.length
+                );
+                setSyncStatus('synced');
+              }
             } else {
+              writePendingCloudSync(false);
               setSyncStatus('local-only');
             }
           } catch (err: any) {
-            const msg = err?.message ?? 'Sync failed.';
+            // Preserve pending sync flag so all unsynced pages upload together once recovered
+            dirtySyncRef.current = true;
+            writePendingCloudSync(true);
+            const offlineNow = isNetworkError(err);
+            const msg = offlineNow
+              ? 'Network issue — pages saved locally and will sync together when connection returns.'
+              : (err?.message ?? 'Sync failed.');
             setSyncError(msg);
-            setSyncStatus(navigator.onLine ? 'error' : 'offline');
+            setSyncStatus(offlineNow ? 'offline' : 'error');
+
+            if (navigator.onLine && retryTimerRef.current === null) {
+              const delays = [5000, 15000, 30000, 60000];
+              const delay = delays[Math.min(retryAttemptRef.current, delays.length - 1)];
+              retryAttemptRef.current += 1;
+              retryTimerRef.current = window.setTimeout(() => {
+                retryTimerRef.current = null;
+                flushSyncRef.current();
+              }, delay);
+            }
             if (throwOnError) throw err;
             break;
           }
@@ -335,9 +429,68 @@ export function App() {
       window.clearTimeout(syncDebounceRef.current);
     }
     syncDebounceRef.current = window.setTimeout(() => {
+      syncDebounceRef.current = null;
       void runCloudSync();
     }, 1800);
   }, [runCloudSync]);
+
+  const flushCloudSyncNow = useCallback(() => {
+    if (syncDebounceRef.current) {
+      window.clearTimeout(syncDebounceRef.current);
+      syncDebounceRef.current = null;
+    }
+    if (retryTimerRef.current) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    void runCloudSync(false, false);
+  }, [runCloudSync]);
+
+  useEffect(() => {
+    flushSyncRef.current = flushCloudSyncNow;
+  }, [flushCloudSyncNow]);
+
+  // Flush pending local edits when switching tabs/apps or when network reconnects
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && dirtySyncRef.current) {
+        flushCloudSyncNow();
+      } else if (document.visibilityState === 'visible' && dirtySyncRef.current && navigator.onLine) {
+        retryAttemptRef.current = 0;
+        flushCloudSyncNow();
+      }
+    };
+    const onPageHide = () => {
+      if (dirtySyncRef.current) {
+        flushCloudSyncNow();
+      }
+    };
+    const onOnline = () => {
+      retryAttemptRef.current = 0;
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      if (dirtySyncRef.current || readPendingCloudSync()) {
+        flushCloudSyncNow();
+      }
+    };
+    const onOffline = () => {
+      if (dirtySyncRef.current || readPendingCloudSync()) {
+        setSyncStatus('offline');
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [flushCloudSyncNow]);
 
   // Initial load from IndexedDB + optional Supabase / Google Drive restore
   useEffect(() => {
@@ -432,13 +585,22 @@ export function App() {
           }
 
           if (active && didSync) {
+            writePendingCloudSync(false);
+            dirtySyncRef.current = false;
             applySyncedSnapshotToUi(currentSnapshot, true);
             setSyncStatus('synced');
           }
         } catch (err: any) {
           if (active) {
-            setSyncError(err?.message ?? null);
-            setSyncStatus(navigator.onLine ? 'error' : 'offline');
+            dirtySyncRef.current = true;
+            writePendingCloudSync(true);
+            const offlineNow = isNetworkError(err);
+            setSyncError(
+              offlineNow
+                ? 'Network issue — pages saved locally and will sync together when connection returns.'
+                : (err?.message ?? null)
+            );
+            setSyncStatus(offlineNow ? 'offline' : 'error');
           }
         }
       }
@@ -449,21 +611,39 @@ export function App() {
     };
   }, [applySyncedSnapshotToUi]);
 
+  const updateLocalPages = useCallback(
+    (updater: (prev: DiaryPageData[]) => DiaryPageData[]) => {
+      const next = updater(pagesRef.current);
+      pagesRef.current = next;
+      localVersionRef.current += 1;
+      dirtySyncRef.current = true;
+      writePendingCloudSync(true);
+      setPages(next);
+    },
+    []
+  );
+
   const updateMeta = useCallback(
-    (updater: (prev: DiaryMetadata) => DiaryMetadata) => {
-      setMeta((prev) => {
-        if (!prev) return prev;
-        const next = { ...updater(prev), updatedAt: new Date().toISOString() };
-        saveLocalMeta(next);
+    (updater: (prev: DiaryMetadata) => DiaryMetadata, schedule = true) => {
+      const prev = metaRef.current;
+      if (!prev) return;
+      const next = { ...updater(prev), updatedAt: new Date().toISOString() };
+      metaRef.current = next;
+      localVersionRef.current += 1;
+      dirtySyncRef.current = true;
+      writePendingCloudSync(true);
+      void saveLocalMeta(next).catch(console.error);
+      setMeta(next);
+      if (schedule) {
         scheduleCloudSync();
-        return next;
-      });
+      }
     },
     [scheduleCloudSync]
   );
 
   const handleSpreadChange = useCallback(
     (pageOrLeftIndex: number) => {
+      const hadDirtyEdits = dirtySyncRef.current;
       setCurrentSpreadIndex(pageOrLeftIndex);
       const newPageNum = pageOrLeftIndex + 1;
       setActivePageNumber((prev) =>
@@ -473,36 +653,50 @@ export function App() {
             ? prev
             : newPageNum
       );
-      updateMeta((m) => ({ ...m, lastPageNumber: newPageNum }));
+      updateMeta((m) => ({ ...m, lastPageNumber: newPageNum }), false);
+      if (hadDirtyEdits) {
+        // Turning from Page 2 to Page 3 immediately flushes Page 2 edits to Drive
+        flushCloudSyncNow();
+      } else {
+        scheduleCloudSync();
+      }
     },
-    [layout.isPortrait, updateMeta]
+    [flushCloudSyncNow, layout.isPortrait, scheduleCloudSync, updateMeta]
   );
 
   const handleFocusPage = useCallback(
     (pageNumber: number) => {
+      const prevPage = activePageRef.current;
+      activePageRef.current = pageNumber;
       setActivePageNumber(pageNumber);
-      updateMeta((m) => ({ ...m, lastPageNumber: pageNumber }));
+      updateMeta((m) => ({ ...m, lastPageNumber: pageNumber }), false);
+      if (prevPage !== pageNumber && dirtySyncRef.current) {
+        flushCloudSyncNow();
+      } else {
+        scheduleCloudSync();
+      }
     },
-    [updateMeta]
+    [flushCloudSyncNow, scheduleCloudSync, updateMeta]
   );
 
   const handleChangeContent = useCallback(
     (pageNumber: number, contentJson: JSONContent) => {
       const now = new Date().toISOString();
-      setPages((prev) =>
+      updateLocalPages((prev) =>
         prev.map((p) => {
           if (p.pageNumber !== pageNumber) return p;
           const updated = { ...p, contentJson, writtenAt: now, updatedAt: now };
-          saveLocalPage(updated);
+          void saveLocalPage(updated).catch(console.error);
           return updated;
         })
       );
-      updateMeta((m) =>
-        m.stoppedAtPage === pageNumber ? m : { ...m, stoppedAtPage: pageNumber }
+      updateMeta(
+        (m) => (m.stoppedAtPage === pageNumber ? m : { ...m, stoppedAtPage: pageNumber }),
+        false
       );
       scheduleCloudSync();
     },
-    [scheduleCloudSync, updateMeta]
+    [scheduleCloudSync, updateLocalPages, updateMeta]
   );
 
   const handleOverflow = useCallback(
@@ -554,6 +748,9 @@ export function App() {
       saveLocalPage(updatedNext);
 
       pagesRef.current = current;
+      localVersionRef.current += 1;
+      dirtySyncRef.current = true;
+      writePendingCloudSync(true);
       setPages(current);
       scheduleCloudSync();
 
@@ -583,59 +780,60 @@ export function App() {
   const handleChangeStrokes = useCallback(
     (pageNumber: number, handwritingStrokes: HandwritingStroke[]) => {
       const now = new Date().toISOString();
-      setPages((prev) =>
+      updateLocalPages((prev) =>
         prev.map((p) => {
           if (p.pageNumber !== pageNumber) return p;
           const updated = { ...p, handwritingStrokes, writtenAt: now, updatedAt: now };
-          saveLocalPage(updated);
+          void saveLocalPage(updated).catch(console.error);
           return updated;
         })
       );
-      updateMeta((m) =>
-        m.stoppedAtPage === pageNumber ? m : { ...m, stoppedAtPage: pageNumber }
+      updateMeta(
+        (m) => (m.stoppedAtPage === pageNumber ? m : { ...m, stoppedAtPage: pageNumber }),
+        false
       );
       scheduleCloudSync();
     },
-    [scheduleCloudSync, updateMeta]
+    [scheduleCloudSync, updateLocalPages, updateMeta]
   );
 
   const handleChangeImages = useCallback(
     (pageNumber: number, images: PageImageItem[]) => {
       const now = new Date().toISOString();
-      setPages((prev) =>
+      updateLocalPages((prev) =>
         prev.map((p) => {
           if (p.pageNumber !== pageNumber) return p;
           const updated = { ...p, images, updatedAt: now };
-          saveLocalPage(updated);
+          void saveLocalPage(updated).catch(console.error);
           return updated;
         })
       );
       scheduleCloudSync();
     },
-    [scheduleCloudSync]
+    [scheduleCloudSync, updateLocalPages]
   );
 
   const handleChangeStickyNotes = useCallback(
     (pageNumber: number, stickyNotes: PageStickyNote[]) => {
       const now = new Date().toISOString();
-      setPages((prev) =>
+      updateLocalPages((prev) =>
         prev.map((p) => {
           if (p.pageNumber !== pageNumber) return p;
           const updated = { ...p, stickyNotes, writtenAt: now, updatedAt: now };
-          saveLocalPage(updated);
+          void saveLocalPage(updated).catch(console.error);
           return updated;
         })
       );
       scheduleCloudSync();
     },
-    [scheduleCloudSync]
+    [scheduleCloudSync, updateLocalPages]
   );
 
   const handleUploadImage = useCallback(
     (dataUrl: string) => {
-      const targetPageNum = activePageNumber;
+      const targetPageNum = activePageRef.current;
       const now = new Date().toISOString();
-      setPages((prev) =>
+      updateLocalPages((prev) =>
         prev.map((p) => {
           if (p.pageNumber !== targetPageNum) return p;
           const existing = p.images ?? [];
@@ -656,20 +854,20 @@ export function App() {
             writtenAt: now,
             updatedAt: now,
           };
-          saveLocalPage(updated);
+          void saveLocalPage(updated).catch(console.error);
           return updated;
         })
       );
-      updateMeta((m) => ({ ...m, stoppedAtPage: targetPageNum }));
+      updateMeta((m) => ({ ...m, stoppedAtPage: targetPageNum }), false);
       scheduleCloudSync();
     },
-    [activePageNumber, scheduleCloudSync, updateMeta]
+    [scheduleCloudSync, updateLocalPages, updateMeta]
   );
 
   const handleAddStickyNote = useCallback(() => {
-    const targetPageNum = activePageNumber;
+    const targetPageNum = activePageRef.current;
     const now = new Date().toISOString();
-    setPages((prev) =>
+    updateLocalPages((prev) =>
       prev.map((p) => {
         if (p.pageNumber !== targetPageNum) return p;
         const existing = p.stickyNotes ?? [];
@@ -685,13 +883,13 @@ export function App() {
           updatedAt: now,
         };
         const updated = { ...p, stickyNotes: [...existing, nextSticky], updatedAt: now };
-        saveLocalPage(updated);
+        void saveLocalPage(updated).catch(console.error);
         return updated;
       })
     );
-    updateMeta((m) => ({ ...m, stoppedAtPage: targetPageNum }));
+    updateMeta((m) => ({ ...m, stoppedAtPage: targetPageNum }), false);
     scheduleCloudSync();
-  }, [activePageNumber, scheduleCloudSync, updateMeta]);
+  }, [scheduleCloudSync, updateLocalPages, updateMeta]);
 
   const handleSetStoppedRibbon = useCallback(
     (pageNumber: number) => {
@@ -991,17 +1189,17 @@ export function App() {
   const handleToggleBookmark = useCallback(
     (pageNumber: number) => {
       const now = new Date().toISOString();
-      setPages((prev) =>
+      updateLocalPages((prev) =>
         prev.map((p) => {
           if (p.pageNumber !== pageNumber) return p;
           const updated = { ...p, bookmarked: !p.bookmarked, updatedAt: now };
-          saveLocalPage(updated);
+          void saveLocalPage(updated).catch(console.error);
           return updated;
         })
       );
       scheduleCloudSync();
     },
-    [scheduleCloudSync]
+    [scheduleCloudSync, updateLocalPages]
   );
 
   const handleSelectInk = useCallback(
@@ -1044,8 +1242,9 @@ export function App() {
       createdAt: now,
       updatedAt: now,
     };
-    saveLocalEntry(entry);
-    setEntries((prev) => [...prev, entry]);
+    void saveLocalEntry(entry).catch(console.error);
+    entriesRef.current = [...entriesRef.current, entry];
+    setEntries(entriesRef.current);
 
     const lastPairLeft = current[current.length - 2];
     const lastPairRight = current[current.length - 1];
@@ -1072,8 +1271,12 @@ export function App() {
       };
       current[current.length - 2] = updatedLeft;
       current[current.length - 1] = updatedRight;
-      saveLocalPage(updatedLeft);
-      saveLocalPage(updatedRight);
+      void saveLocalPage(updatedLeft).catch(console.error);
+      void saveLocalPage(updatedRight).catch(console.error);
+      pagesRef.current = current;
+      localVersionRef.current += 1;
+      dirtySyncRef.current = true;
+      writePendingCloudSync(true);
       setPages(current);
       setActivePageNumber(updatedLeft.pageNumber);
       bookRef.current?.focusPage(updatedLeft.pageNumber, 0, 0);
@@ -1095,9 +1298,12 @@ export function App() {
         currentMeta.activeInkColor
       );
       const nextPages = [...current, newLeft, newRight];
-      saveLocalPage(newLeft);
-      saveLocalPage(newRight);
+      void saveLocalPage(newLeft).catch(console.error);
+      void saveLocalPage(newRight).catch(console.error);
       pagesRef.current = nextPages;
+      localVersionRef.current += 1;
+      dirtySyncRef.current = true;
+      writePendingCloudSync(true);
       setPages(nextPages);
       setActivePageNumber(newLeft.pageNumber);
       window.setTimeout(() => {

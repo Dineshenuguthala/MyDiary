@@ -238,6 +238,19 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
         };
       }
 
+      // Fix StPageFlip bug in portrait mode where flipPrev hardcodes x=10 instead of rect.left+10
+      // (without rect.left, isPointOnCorners rejects the click when disableFlipByClick is true)
+      if (pfAny.flipController && typeof pfAny.flipController.flipPrev === 'function') {
+        pfAny.flipController.flipPrev = (corner: 'top' | 'bottom' = 'top') => {
+          const rect = pfAny.render?.getRect?.();
+          if (!rect) return;
+          pfAny.flipController.flip({
+            x: rect.left + 10,
+            y: corner === 'top' ? rect.top + 1 : rect.top + rect.height - 2,
+          });
+        };
+      }
+
       pageFlip.on('flip', (evt: { data: number }) => {
         const nextIdx = isPortrait
           ? evt.data
@@ -300,14 +313,42 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
       []
     );
 
+    const triggerAdjacentFlip = useCallback(
+      (direction: 'prev' | 'next', corner: 'top' | 'bottom' = 'bottom') => {
+        const pf = pageFlipRef.current;
+        if (!pf) return;
+        const beforeIdx = pf.getCurrentPageIndex();
+        if (direction === 'next') {
+          if (beforeIdx >= pf.getPageCount() - 1) return;
+          pf.flipNext(corner);
+        } else {
+          if (beforeIdx <= 0) return;
+          pf.flipPrev(corner);
+        }
+        const pfAny = pf as any;
+        if (pfAny.getState?.() === 'read' && pf.getCurrentPageIndex() === beforeIdx) {
+          if (direction === 'next') {
+            pf.turnToNextPage();
+          } else {
+            pf.turnToPrevPage();
+          }
+          const nextIdx = pf.getCurrentPageIndex();
+          onSpreadChangeRef.current(
+            isPortrait ? nextIdx : nextIdx % 2 === 0 ? nextIdx : Math.max(0, nextIdx - 1)
+          );
+        }
+      },
+      [isPortrait]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         flipNext(corner = 'bottom') {
-          pageFlipRef.current?.flipNext(corner);
+          triggerAdjacentFlip('next', corner);
         },
         flipPrev(corner = 'bottom') {
-          pageFlipRef.current?.flipPrev(corner);
+          triggerAdjacentFlip('prev', corner);
         },
         goToPage(pageNumber: number, animate = true) {
           const pf = pageFlipRef.current;
@@ -374,7 +415,7 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
           editorHandlesRef.current.get(pageNumber)?.syncExternalContent(content);
         },
       }),
-      [applyPendingFocusOrDirect, isPortrait, pages.length]
+      [applyPendingFocusOrDirect, isPortrait, pages.length, triggerAdjacentFlip]
     );
 
     const handleCursorMove = useCallback(
@@ -406,15 +447,12 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
       [isPortrait, pageHeight, pageWidth, setQuillCursor]
     );
 
-    const handleCornerFlip = useCallback((direction: 'prev' | 'next', corner: 'top' | 'bottom') => {
-      const pf = pageFlipRef.current;
-      if (!pf) return;
-      if (direction === 'next') {
-        pf.flipNext(corner);
-      } else {
-        pf.flipPrev(corner);
-      }
-    }, []);
+    const handleCornerFlip = useCallback(
+      (direction: 'prev' | 'next', corner: 'top' | 'bottom') => {
+        triggerAdjacentFlip(direction, corner);
+      },
+      [triggerAdjacentFlip]
+    );
 
     // Visual paper stack thickness proportional to remaining pages left & right
     const leftThickness = Math.min(18, 4 + Math.floor(currentSpreadIndex / 2) * 3);
@@ -484,6 +522,7 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
                 key={page.id}
                 page={page}
                 totalPages={pages.length}
+                isPortrait={isPortrait}
                 inkColor={inkColor}
                 scriptMode={scriptMode}
                 writingMode={writingMode}

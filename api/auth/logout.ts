@@ -22,9 +22,24 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const origin = getRequestOrigin(req);
   const reqOrigin = req.headers.origin;
   const fetchSite = req.headers['sec-fetch-site'];
-  if ((reqOrigin && reqOrigin !== origin) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'same-site')) {
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'same-site') {
     sendJson(res, 403, { error: 'Forbidden cross-origin logout' });
     return;
+  }
+  if (reqOrigin && reqOrigin !== origin) {
+    // Also allow matching the raw Host header in case a proxy rewrote x-forwarded-host
+    const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+    const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || '').split(',')[0].trim();
+    let reqHost = '';
+    try {
+      reqHost = new URL(reqOrigin).host;
+    } catch {
+      reqHost = '';
+    }
+    if (!rawHost || reqHost !== rawHost) {
+      sendJson(res, 403, { error: 'Forbidden cross-origin logout' });
+      return;
+    }
   }
 
   const cfg = getGoogleServerConfig();

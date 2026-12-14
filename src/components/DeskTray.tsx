@@ -266,11 +266,15 @@ export function DeskTray({
             <span className="desk-btn-label">
               {syncStatus === 'syncing'
                 ? 'Syncing...'
-                : googleEmail
-                  ? 'Drive Synced'
-                  : syncStatus === 'synced'
-                    ? 'Synced'
-                    : 'Drive Sync'}
+                : syncStatus === 'offline'
+                  ? 'Offline · Saved'
+                  : syncStatus === 'error'
+                    ? 'Sync Retry'
+                    : googleEmail
+                      ? 'Drive Synced'
+                      : syncStatus === 'synced'
+                        ? 'Synced'
+                        : 'Drive Sync'}
             </span>
           </button>
 

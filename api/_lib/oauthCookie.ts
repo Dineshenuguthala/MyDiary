@@ -47,9 +47,12 @@ export function getRequestOrigin(req: IncomingMessage): string {
   }
   const protoHeader = req.headers['x-forwarded-proto'];
   const hostHeader = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:5173';
-  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const rawHost = (Array.isArray(hostHeader) ? hostHeader[0] : hostHeader).split(',')[0].trim();
   const host = /^[a-zA-Z0-9.-]+(?::\d+)?$/.test(rawHost) ? rawHost : 'localhost:5173';
-  const protoRaw = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
+  const protoRaw = (Array.isArray(protoHeader) ? protoHeader[0] : protoHeader || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
   const proto =
     protoRaw === 'http' || protoRaw === 'https'
       ? protoRaw

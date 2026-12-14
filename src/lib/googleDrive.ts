@@ -288,6 +288,29 @@ function escapeDriveQueryValue(val: string): string {
   return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+async function listFilesInFolder(
+  accessToken: string,
+  parentId: string,
+  nameFilter?: string
+): Promise<DriveFileMeta[]> {
+  const clauses = [
+    `'${escapeDriveQueryValue(parentId)}' in parents`,
+    'trashed = false',
+  ];
+  if (nameFilter) {
+    clauses.push(`name = '${escapeDriveQueryValue(nameFilter)}'`);
+  }
+  const q = encodeURIComponent(clauses.join(' and '));
+  const orderBy = encodeURIComponent('modifiedTime desc');
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=${orderBy}&pageSize=1000&fields=files(id,name,mimeType)&spaces=drive`,
+    accessToken
+  );
+  if (!res.ok) throw new Error(await readGoogleError(res, 'Failed to list Google Drive folder'));
+  const data = (await res.json()) as { files?: DriveFileMeta[] };
+  return data.files ?? [];
+}
+
 async function findFileInDrive(
   accessToken: string,
   name: string,
@@ -723,11 +746,16 @@ export async function syncWithGoogleDrive(
   const runSyncAttempt = async () => {
     const { diaryFolderId, voiceFolderId, photosFolderId, readableFolderId } =
       await ensureDiaryFolders(session.accessToken);
-    const existingFile = await findFileInDrive(
+    const bookFiles = await listFilesInFolder(
       session.accessToken,
-      DRIVE_BOOK_FILENAME,
-      diaryFolderId
+      diaryFolderId,
+      DRIVE_BOOK_FILENAME
     );
+    const existingFile = bookFiles[0] ?? null;
+    // Remove any duplicate diary-book.json files created by past concurrent syncs
+    for (const dupBook of bookFiles.slice(1)) {
+      await deleteDriveFile(dupBook.id).catch(() => {});
+    }
 
     let remotePayload: DriveBookPayload | null = null;
     if (existingFile && !forceLocalOverwrite) {
@@ -745,61 +773,133 @@ export async function syncWithGoogleDrive(
 
     const merged = mergeBookPayloads(local, remotePayload);
 
-    // 1. Upload any newly added photos to Drive /Photos/ so diary-book.json stays tiny
+    // 1. Upload any newly added photos to Drive /Photos/ (reusing existing files if present)
+    const pendingPhotoUpload = merged.pages.some((p) =>
+      (p.images ?? []).some((img) => !img.driveFileId && img.dataUrl.startsWith('data:image/'))
+    );
+    const existingPhotosByName = pendingPhotoUpload
+      ? new Map(
+          (await listFilesInFolder(session.accessToken, photosFolderId)).map((f) => [f.name, f])
+        )
+      : null;
+
     for (const page of merged.pages) {
       if (!page.images || page.images.length === 0) continue;
       for (const img of page.images) {
         if (!img.driveFileId && img.dataUrl.startsWith('data:image/')) {
-          const blob = dataUrlToBlob(img.dataUrl);
-          const uploaded = await uploadMultipartFile(session.accessToken, {
-            name: `${img.id}.jpg`,
-            parentId: photosFolderId,
-            mimeType: blob.type || 'image/jpeg',
-            body: blob,
-          });
-          img.driveFileId = uploaded.id;
+          const photoName = `${img.id}.jpg`;
+          const alreadyUploaded = existingPhotosByName?.get(photoName);
+          if (alreadyUploaded) {
+            img.driveFileId = alreadyUploaded.id;
+          } else {
+            const blob = dataUrlToBlob(img.dataUrl);
+            const uploaded = await uploadMultipartFile(session.accessToken, {
+              name: photoName,
+              parentId: photosFolderId,
+              mimeType: blob.type || 'image/jpeg',
+              body: blob,
+            });
+            img.driveFileId = uploaded.id;
+          }
         }
       }
     }
 
-    // 2. Upload any local voice notes missing from Google Drive
+    // 2. Upload any local voice notes missing from Google Drive (reusing existing files if present)
+    const pendingVoiceUpload = merged.voiceNotes.some((vn) => !vn.driveFileId);
+    const existingVoicesByName = pendingVoiceUpload
+      ? new Map(
+          (await listFilesInFolder(session.accessToken, voiceFolderId)).map((f) => [f.name, f])
+        )
+      : null;
+
     for (const vn of merged.voiceNotes) {
       if (!vn.driveFileId) {
-        const blob = await getLocalVoiceBlob(vn.id);
-        if (blob) {
-          const uploaded = await uploadMultipartFile(session.accessToken, {
-            name: `${vn.id}.webm`,
-            parentId: voiceFolderId,
-            mimeType: vn.mimeType || 'audio/webm',
-            body: blob,
-          });
-          vn.driveFileId = uploaded.id;
+        const voiceName = `${vn.id}.webm`;
+        const alreadyUploaded = existingVoicesByName?.get(voiceName);
+        if (alreadyUploaded) {
+          vn.driveFileId = alreadyUploaded.id;
+        } else {
+          const blob = await getLocalVoiceBlob(vn.id);
+          if (blob) {
+            const uploaded = await uploadMultipartFile(session.accessToken, {
+              name: voiceName,
+              parentId: voiceFolderId,
+              mimeType: vn.mimeType || 'audio/webm',
+              body: blob,
+            });
+            vn.driveFileId = uploaded.id;
+          }
         }
       }
     }
 
-    // 3. Mirror only modified non-empty pages as readable .txt files in /Readable Pages/
+    // 3. Mirror non-empty pages as unique .txt files in /Readable Pages/ and prune duplicates
+    const existingReadableFiles = await listFilesInFolder(session.accessToken, readableFolderId);
+    const readableById = new Map(existingReadableFiles.map((f) => [f.id, f]));
+    const readableByName = new Map<string, DriveFileMeta>();
+    for (const f of existingReadableFiles) {
+      if (!readableByName.has(f.name)) {
+        readableByName.set(f.name, f);
+      }
+    }
+    const keptReadableIds = new Set<string>();
     const stamps = loadReadableStamps();
+
     for (const page of merged.pages) {
-      if (isPristineOrEmptyPage(page)) continue;
-      const stampKey = `${page.id}:${page.pageNumber}`;
-      if (!forceLocalOverwrite && stamps[stampKey] === page.updatedAt && page.readableDriveFileId) {
+      if (isPristineOrEmptyPage(page)) {
+        page.readableDriveFileId = undefined;
         continue;
       }
       const padNum = String(page.pageNumber).padStart(3, '0');
       const filename = `Page-${padNum} (${page.entryDate}).txt`;
+      const stampKey = `${page.id}:${page.pageNumber}`;
+
+      let targetFileId: string | undefined;
+      if (
+        page.readableDriveFileId &&
+        readableById.has(page.readableDriveFileId) &&
+        !keptReadableIds.has(page.readableDriveFileId)
+      ) {
+        targetFileId = page.readableDriveFileId;
+      } else {
+        const byName = readableByName.get(filename);
+        if (byName && !keptReadableIds.has(byName.id)) {
+          targetFileId = byName.id;
+        }
+      }
+
+      if (
+        !forceLocalOverwrite &&
+        targetFileId &&
+        page.readableDriveFileId === targetFileId &&
+        stamps[stampKey] === page.updatedAt &&
+        readableById.get(targetFileId)?.name === filename
+      ) {
+        keptReadableIds.add(targetFileId);
+        continue;
+      }
+
       const readableText = buildReadablePageText(page);
       const uploadedReadable = await uploadMultipartFile(session.accessToken, {
-        existingFileId: page.readableDriveFileId,
+        existingFileId: targetFileId,
         name: filename,
         parentId: readableFolderId,
         mimeType: 'text/plain',
         body: readableText,
       });
       page.readableDriveFileId = uploadedReadable.id;
+      keptReadableIds.add(uploadedReadable.id);
       stamps[stampKey] = page.updatedAt;
     }
     saveReadableStamps(stamps);
+
+    // Delete any duplicate or obsolete .txt files in /Readable Pages/
+    for (const f of existingReadableFiles) {
+      if (!keptReadableIds.has(f.id) && f.name.endsWith('.txt')) {
+        await deleteDriveFile(f.id).catch(() => {});
+      }
+    }
 
     // 4. Strip heavy base64 dataUrls from diary-book.json whenever photo exists in Drive /Photos/
     const slimPagesForDrive: DiaryPageData[] = merged.pages.map((p) => ({

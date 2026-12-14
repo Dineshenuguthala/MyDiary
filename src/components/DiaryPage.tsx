@@ -20,6 +20,7 @@ import { PageEditor, type PageEditorHandle } from './PageEditor';
 interface DiaryPageProps {
   page: DiaryPageData;
   totalPages: number;
+  isPortrait?: boolean;
   inkColor: InkColor;
   scriptMode: ScriptMode;
   writingMode: WritingMode;
@@ -52,6 +53,7 @@ interface DiaryPageProps {
 
 export function DiaryPage({
   page,
+  isPortrait = false,
   inkColor,
   scriptMode,
   writingMode,
@@ -320,14 +322,14 @@ export function DiaryPage({
         <span className="page-number-ornament" aria-hidden="true">~</span>
       </footer>
 
-      {/* Subtle corner turn affordances (outer corners only) */}
-      {isLeft ? (
+      {/* Subtle corner turn affordances (outer corners on desktop; both sides in single-page portrait) */}
+      {(isPortrait || isLeft) && (
         <>
           <button
             type="button"
             className="corner-turn-hotspot corner-top-left"
-            title="Turn to previous spread"
-            aria-label="Previous spread"
+            title="Turn to previous page"
+            aria-label="Previous page"
             onClick={(e) => {
               e.stopPropagation();
               onCornerFlip('prev', 'top');
@@ -336,21 +338,22 @@ export function DiaryPage({
           <button
             type="button"
             className="corner-turn-hotspot corner-bottom-left"
-            title="Turn to previous spread"
-            aria-label="Previous spread"
+            title="Turn to previous page"
+            aria-label="Previous page"
             onClick={(e) => {
               e.stopPropagation();
               onCornerFlip('prev', 'bottom');
             }}
           />
         </>
-      ) : (
+      )}
+      {(isPortrait || !isLeft) && (
         <>
           <button
             type="button"
             className="corner-turn-hotspot corner-top-right"
-            title="Turn to next spread"
-            aria-label="Next spread"
+            title="Turn to next page"
+            aria-label="Next page"
             onClick={(e) => {
               e.stopPropagation();
               onCornerFlip('next', 'top');
@@ -359,8 +362,8 @@ export function DiaryPage({
           <button
             type="button"
             className="corner-turn-hotspot corner-bottom-right"
-            title="Turn to next spread"
-            aria-label="Next spread"
+            title="Turn to next page"
+            aria-label="Next page"
             onClick={(e) => {
               e.stopPropagation();
               onCornerFlip('next', 'bottom');

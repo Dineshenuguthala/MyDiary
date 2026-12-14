@@ -4,7 +4,12 @@ import {
   mergeBookPayloads,
   type DriveBookPayload,
 } from '../googleDrive';
-import { createEmptyDoc, ensureEvenPages, isSafeImageDataUrl } from '../storage';
+import {
+  createEmptyDoc,
+  deduplicatePagesByNumber,
+  ensureEvenPages,
+  isSafeImageDataUrl,
+} from '../storage';
 import type { DiaryMetadata, DiaryPageData } from '../../types/diary';
 
 function makePage(pageNumber: number, text: string, updatedAt: string): DiaryPageData {
@@ -183,5 +188,23 @@ describe('Google Drive mergeBookPayloads', () => {
     expect(isSafeImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
     expect(isSafeImageDataUrl('https://evil.example/pixel.png')).toBe(false);
     expect(isSafeImageDataUrl('data:text/html;base64,PHNjcmlwdD4=')).toBe(false);
+  });
+
+  it('deduplicates pages sharing the same pageNumber while preserving content', () => {
+    const emptyDup: DiaryPageData = {
+      ...makePage(2, '', '2026-12-14T12:00:00Z'),
+      id: 'p-2-empty',
+    };
+    const filledPage: DiaryPageData = {
+      ...makePage(2, 'Actual written content on page 2', '2026-12-14T09:00:00Z'),
+      id: 'p-2-real',
+    };
+    const deduped = deduplicatePagesByNumber([
+      makePage(1, 'Page 1', '2026-12-14T08:00:00Z'),
+      emptyDup,
+      filledPage,
+    ]);
+    expect(deduped).toHaveLength(2);
+    expect(deduped[1].id).toBe('p-2-real');
   });
 });
