@@ -11,7 +11,7 @@ import {
 import { createPortal } from 'react-dom';
 import type { JSONContent } from '@tiptap/react';
 import { PageFlip } from 'page-flip';
-import { BOOK_METRICS } from '../lib/ink';
+import { BOOK_METRICS, PORTRAIT_BOOK_METRICS } from '../lib/ink';
 import type { SplitResult } from '../lib/pagination';
 import type {
   DiaryPageData,
@@ -184,6 +184,9 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
     const pageIdSignature = orderedPageElements.map((x) => x.page.id).join('|');
     const prevSignatureRef = useRef<string>('');
 
+    const pageWidth = isPortrait ? PORTRAIT_BOOK_METRICS.pageWidth : BOOK_METRICS.pageWidth;
+    const pageHeight = isPortrait ? PORTRAIT_BOOK_METRICS.pageHeight : BOOK_METRICS.pageHeight;
+
     // Initialize StPageFlip once on mount
     useEffect(() => {
       const mount = hostMountRef.current;
@@ -196,13 +199,13 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
       mount.appendChild(flipBlock);
 
       const pageFlip = new PageFlip(flipBlock, {
-        width: BOOK_METRICS.pageWidth,
-        height: BOOK_METRICS.pageHeight,
+        width: pageWidth,
+        height: pageHeight,
         size: 'fixed',
-        minWidth: BOOK_METRICS.pageWidth,
-        maxWidth: BOOK_METRICS.pageWidth,
-        minHeight: BOOK_METRICS.pageHeight,
-        maxHeight: BOOK_METRICS.pageHeight,
+        minWidth: pageWidth,
+        maxWidth: pageWidth,
+        minHeight: pageHeight,
+        maxHeight: pageHeight,
         showCover: false,
         usePortrait: isPortrait,
         startPage: currentSpreadRef.current,
@@ -279,9 +282,8 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
       const items = orderedPageElements.map((x) => x.el);
       const savedIdx = pf.getCurrentPageIndex();
       pf.updateFromHtml(items);
-      if (savedIdx >= 0 && savedIdx < items.length) {
-        pf.turnToPage(savedIdx);
-      }
+      const safeIdx = savedIdx >= 0 && savedIdx < items.length ? savedIdx : 0;
+      pf.turnToPage(safeIdx);
     }, [orderedPageElements, pageIdSignature, pages.length]);
 
     const applyPendingFocusOrDirect = useCallback(
@@ -392,18 +394,16 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
         const x = (info.clientX - rect.left) / s;
         const y = (info.clientY - rect.top) / s;
 
-        const maxQuillX = isPortrait
-          ? BOOK_METRICS.pageWidth - 20
-          : BOOK_METRICS.pageWidth * 2 - 20;
+        const maxQuillX = isPortrait ? pageWidth - 20 : BOOK_METRICS.pageWidth * 2 - 20;
 
         setQuillCursor((prev) => ({
           x: Math.max(24, Math.min(maxQuillX, x)),
-          y: Math.max(40, Math.min(BOOK_METRICS.pageHeight - 36, y)),
+          y: Math.max(40, Math.min(pageHeight - 36, y)),
           active: true,
           strokeTick: info.typed ? prev.strokeTick + 1 : prev.strokeTick,
         }));
       },
-      [isPortrait, setQuillCursor]
+      [isPortrait, pageHeight, pageWidth, setQuillCursor]
     );
 
     const handleCornerFlip = useCallback((direction: 'prev' | 'next', corner: 'top' | 'bottom') => {

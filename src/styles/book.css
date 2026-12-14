@@ -541,8 +541,8 @@ body,
   pointer-events: none;
   position: absolute;
   inset: 0;
-  width: 520px;
-  height: 700px;
+  width: 100%;
+  height: 100%;
   z-index: 2;
 }
 
@@ -1160,6 +1160,8 @@ body,
 
 .parchment-modal {
   width: min(440px, 100%);
+  max-height: 90dvh;
+  overflow-y: auto;
   border-radius: 12px;
   padding: 20px 22px;
   display: flex;
@@ -1337,6 +1339,7 @@ body,
 .cloud-btn-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 4px;
 }
@@ -1409,90 +1412,183 @@ body,
   }
 }
 
-/* Portrait Single-Page Mobile Book Frame (keeps 520x700 page metrics identical) */
+/* Portrait Single-Page Mobile Book Frame (keeps 416x504 writing zone identical) */
 .leather-book-outer.is-portrait-book .leather-cover-board {
-  width: 576px;
-  height: 748px;
-  padding: 24px 28px;
+  width: 472px;
+  height: 642px;
+  padding: 8px;
+  border-radius: 14px;
 }
 
 .leather-book-outer.is-portrait-book .paper-stack-right {
-  left: calc(100% - 28px);
+  left: calc(100% - 8px);
 }
 
 .leather-book-outer.is-portrait-book .book-spread-stage,
 .leather-book-outer.is-portrait-book .stf-host-mount,
 .leather-book-outer.is-portrait-book .stf-book-root {
-  width: 520px;
+  width: 456px;
+  height: 626px;
+}
+
+.leather-book-outer.is-portrait-book .diary-flip-page-shell,
+.leather-book-outer.is-portrait-book .diary-page {
+  width: 456px;
+  height: 626px;
+}
+
+.leather-book-outer.is-portrait-book .diary-page {
+  padding: 22px 20px 18px;
+}
+
+.leather-book-outer.is-portrait-book .page-header {
+  height: 40px;
+  margin-bottom: 10px;
+}
+
+.leather-book-outer.is-portrait-book .page-footer {
+  padding-top: 2px;
+  font-size: 12px;
+}
+
+.leather-book-outer.is-portrait-book .is-left-page .page-bookmark-ribbon {
+  left: 24px;
+}
+
+.leather-book-outer.is-portrait-book .is-right-page .page-bookmark-ribbon {
+  right: 24px;
 }
 
 .leather-book-outer.is-portrait-book .burn-overlay.burn-target-book,
 .leather-book-outer.is-portrait-book .burn-overlay.burn-target-left-page,
 .leather-book-outer.is-portrait-book .burn-overlay.burn-target-right-page {
   left: 0;
-  width: 520px;
+  width: 456px;
 }
 
-/* Mobile-native compact controls so the leather diary dominates the screen */
+/* Mobile-native ergonomic layout & two-row bottom dock */
 @media (max-width: 780px) {
   .desk-brand {
     display: none;
   }
+  .desk-book-stage {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 0;
+  }
   .desk-top-bar {
     width: calc(100vw - 12px);
-    height: 40px;
-    margin-top: 6px;
-    padding: 0 6px;
+    height: auto;
+    min-height: 42px;
+    margin-top: max(6px, env(safe-area-inset-top));
+    padding: 4px 6px;
     gap: 4px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     justify-content: space-between;
   }
   .desk-btn-label {
     display: none;
   }
   .brass-btn {
+    min-height: 34px;
     padding: 5px 8px;
     font-size: 12.5px;
     flex-shrink: 0;
+    justify-content: center;
   }
   .page-indicator-btn {
-    padding: 4px 8px;
-    font-size: 12.5px;
+    min-height: 34px;
+    padding: 4px 9px;
+    font-size: 13px;
     white-space: nowrap;
   }
   .book-nav-cluster,
   .desk-action-cluster {
-    gap: 5px;
+    gap: 4px;
     flex-shrink: 0;
   }
   .desk-bottom-tray {
     width: calc(100vw - 12px);
-    margin-bottom: 6px;
-    padding: 5px 10px;
-    gap: 8px;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
+    margin-bottom: max(6px, env(safe-area-inset-bottom));
+    padding: 7px 8px;
+    gap: 6px 8px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    overflow: visible;
   }
-  .desk-bottom-tray::-webkit-scrollbar {
+  .tray-divider {
     display: none;
   }
   .tray-label,
   .ink-bottle-name {
     display: none;
   }
-  .inkwell-group,
-  .mode-group {
+  .inkwell-group {
+    gap: 5px;
     flex-shrink: 0;
+  }
+  .ink-bottle-btn {
+    padding: 6px;
+    min-width: 30px;
+    min-height: 32px;
+    justify-content: center;
+  }
+  .ink-bottle-glass {
+    width: 16px;
+    height: 16px;
+  }
+  .mode-group-tools {
+    flex: 1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .mode-group-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(201, 161, 84, 0.16);
   }
   .tray-tool-btn,
   .voice-record-btn {
+    min-height: 34px;
     padding: 5px 8px;
     font-size: 12.5px;
     white-space: nowrap;
-    flex-shrink: 0;
+    justify-content: center;
+  }
+  .mode-group-actions .tray-tool-btn,
+  .mode-group-actions .voice-record-btn {
+    width: 100%;
+    border-radius: 7px;
+  }
+  .parchment-drawer {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    bottom: 8px;
+    width: auto;
+  }
+  .parchment-modal {
+    padding: 16px;
+  }
+}
+
+@media (hover: none), (max-width: 780px) {
+  .reading-ribbon-pin {
+    opacity: 0.85;
+  }
+  .attachment-remove-btn {
+    opacity: 1;
+    width: 24px;
+    height: 24px;
+    top: -8px;
+    right: -8px;
+  }
+  .sticky-actions {
+    opacity: 0.9;
   }
 }
 

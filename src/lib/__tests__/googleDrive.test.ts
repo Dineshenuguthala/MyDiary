@@ -4,7 +4,7 @@ import {
   mergeBookPayloads,
   type DriveBookPayload,
 } from '../googleDrive';
-import { createEmptyDoc } from '../storage';
+import { createEmptyDoc, ensureEvenPages, isSafeImageDataUrl } from '../storage';
 import type { DiaryMetadata, DiaryPageData } from '../../types/diary';
 
 function makePage(pageNumber: number, text: string, updatedAt: string): DiaryPageData {
@@ -121,5 +121,67 @@ describe('Google Drive mergeBookPayloads', () => {
     expect(text).toContain('--- Sticky Notes ---');
     expect(text).toContain('ప్రేమతో');
     expect(text).toContain('Evening sunset');
+  });
+
+  it('returns all remote pages and replaces starter pages when local is pristine', () => {
+    const localStarter = {
+      meta: baseMeta,
+      entries: [],
+      pages: [
+        makePage(1, '', '2026-12-14T12:00:00Z'),
+        makePage(2, '', '2026-12-14T12:00:00Z'),
+        makePage(3, '', '2026-12-14T12:00:00Z'),
+        makePage(4, '', '2026-12-14T12:00:00Z'),
+      ],
+      voiceNotes: [],
+    };
+    const remote: DriveBookPayload = {
+      schemaVersion: 1,
+      meta: { ...baseMeta, stoppedAtPage: 5, updatedAt: '2026-12-14T09:00:00Z' },
+      entries: [],
+      pages: [
+        makePage(1, 'Day one', '2026-12-14T09:00:00Z'),
+        makePage(2, '', '2026-12-14T09:00:00Z'),
+        makePage(3, 'Day two', '2026-12-14T09:00:00Z'),
+        makePage(4, 'Day three', '2026-12-14T09:00:00Z'),
+        makePage(5, 'Day four', '2026-12-14T09:00:00Z'),
+        makePage(6, 'Day five', '2026-12-14T09:00:00Z'),
+      ],
+      voiceNotes: [],
+      updatedAt: '2026-12-14T09:00:00Z',
+    };
+
+    const merged = mergeBookPayloads(localStarter, remote);
+    expect(merged.pages).toHaveLength(6);
+    expect(merged.pages[4].contentJson.content?.[0].content?.[0].text).toBe('Day four');
+    expect(merged.meta.stoppedAtPage).toBe(5);
+  });
+
+  it('respects deletedPageIds tombstones and validates image data URLs', () => {
+    const local = {
+      meta: { ...baseMeta, deletedPageIds: ['p-2'], updatedAt: '2026-12-14T11:00:00Z' },
+      entries: [],
+      pages: [makePage(1, 'Keep me', '2026-12-14T11:00:00Z')],
+      voiceNotes: [],
+    };
+    const remote: DriveBookPayload = {
+      schemaVersion: 1,
+      meta: { ...baseMeta, updatedAt: '2026-12-14T09:00:00Z' },
+      entries: [],
+      pages: [
+        makePage(1, 'Old', '2026-12-14T09:00:00Z'),
+        makePage(2, 'Burned page', '2026-12-14T12:00:00Z'),
+      ],
+      voiceNotes: [],
+      updatedAt: '2026-12-14T09:00:00Z',
+    };
+
+    const merged = mergeBookPayloads(local, remote);
+    expect(merged.pages.map((p) => p.id)).toEqual(['p-1']);
+    expect(ensureEvenPages(merged.pages, merged.meta)).toHaveLength(2);
+
+    expect(isSafeImageDataUrl('data:image/jpeg;base64,/9j/4AAQ')).toBe(true);
+    expect(isSafeImageDataUrl('https://evil.example/pixel.png')).toBe(false);
+    expect(isSafeImageDataUrl('data:text/html;base64,PHNjcmlwdD4=')).toBe(false);
   });
 });

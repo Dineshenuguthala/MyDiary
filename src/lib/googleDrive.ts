@@ -280,6 +280,14 @@ async function readGoogleError(res: Response, fallback: string): Promise<string>
   return `${fallback} (HTTP ${res.status})`;
 }
 
+function isValidDriveId(id: string | undefined): id is string {
+  return Boolean(id && /^[A-Za-z0-9_-]+$/.test(id));
+}
+
+function escapeDriveQueryValue(val: string): string {
+  return val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
 async function findFileInDrive(
   accessToken: string,
   name: string,
@@ -287,15 +295,16 @@ async function findFileInDrive(
   mimeType?: string
 ): Promise<DriveFileMeta | null> {
   const clauses = [
-    `name = '${name.replace(/'/g, "\\'")}'`,
+    `name = '${escapeDriveQueryValue(name)}'`,
     'trashed = false',
   ];
-  if (parentId) clauses.push(`'${parentId}' in parents`);
-  if (mimeType) clauses.push(`mimeType = '${mimeType}'`);
+  if (parentId) clauses.push(`'${escapeDriveQueryValue(parentId)}' in parents`);
+  if (mimeType) clauses.push(`mimeType = '${escapeDriveQueryValue(mimeType)}'`);
 
   const q = encodeURIComponent(clauses.join(' and '));
+  const orderBy = encodeURIComponent('modifiedTime desc');
   const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)&spaces=drive`,
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=${orderBy}&fields=files(id,name,mimeType)&spaces=drive`,
     accessToken
   );
   if (!res.ok) throw new Error(await readGoogleError(res, 'Failed to query Google Drive'));
@@ -381,7 +390,7 @@ async function ensureDiaryFolders(accessToken: string): Promise<DiaryFolderIds> 
   return ids;
 }
 
-async function uploadMultipartFile(
+async function sendMultipartUpload(
   accessToken: string,
   opts: {
     existingFileId?: string;
@@ -390,7 +399,7 @@ async function uploadMultipartFile(
     mimeType: string;
     body: Blob | string;
   }
-): Promise<DriveFileMeta> {
+): Promise<Response> {
   const boundary = 'vellum_quill_boundary_' + Math.random().toString(36).slice(2);
   const metadata: Record<string, unknown> = {
     name: opts.name,
@@ -413,17 +422,44 @@ async function uploadMultipartFile(
     `\r\n--${boundary}--`,
   ]);
 
-  const url = opts.existingFileId
-    ? `https://www.googleapis.com/upload/drive/v3/files/${opts.existingFileId}?uploadType=multipart`
-    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+  const url =
+    opts.existingFileId && isValidDriveId(opts.existingFileId)
+      ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(
+          opts.existingFileId
+        )}?uploadType=multipart`
+      : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
 
-  const res = await driveFetch(url, accessToken, {
-    method: opts.existingFileId ? 'PATCH' : 'POST',
+  return driveFetch(url, accessToken, {
+    method: opts.existingFileId && isValidDriveId(opts.existingFileId) ? 'PATCH' : 'POST',
     headers: {
       'Content-Type': `multipart/related; boundary=${boundary}`,
     },
     body: multipartBody,
   });
+}
+
+async function uploadMultipartFile(
+  accessToken: string,
+  opts: {
+    existingFileId?: string;
+    name: string;
+    parentId?: string;
+    mimeType: string;
+    body: Blob | string;
+  }
+): Promise<DriveFileMeta> {
+  let res = await sendMultipartUpload(accessToken, opts);
+
+  // Recover automatically when an existing Drive file ID was deleted/trashed (HTTP 404)
+  if (res.status === 404 && opts.existingFileId) {
+    const existingByName = opts.parentId
+      ? await findFileInDrive(accessToken, opts.name, opts.parentId).catch(() => null)
+      : null;
+    res = await sendMultipartUpload(accessToken, {
+      ...opts,
+      existingFileId: existingByName?.id,
+    });
+  }
 
   if (!res.ok) {
     throw new Error(await readGoogleError(res, `Failed to upload ${opts.name} to Google Drive`));
@@ -444,6 +480,15 @@ function isPristineOrEmptyPage(p: DiaryPageData): boolean {
   );
 }
 
+function normalizeMergedPage(p: DiaryPageData): DiaryPageData {
+  return {
+    ...p,
+    handwritingStrokes: p.handwritingStrokes ?? [],
+    images: p.images ?? [],
+    stickyNotes: p.stickyNotes ?? [],
+  };
+}
+
 /**
  * Pure merge helper for local vs remote Drive book payloads.
  */
@@ -461,21 +506,38 @@ export function mergeBookPayloads(
   pages: DiaryPageData[];
   voiceNotes: VoiceNoteMeta[];
 } {
-  if (!remote) return local;
+  if (!remote || !Array.isArray(remote.pages)) return local;
+
+  const deletedPageSet = new Set<string>([
+    ...(local.meta.deletedPageIds ?? []),
+    ...(remote.meta.deletedPageIds ?? []),
+  ]);
+  const deletedVoiceSet = new Set<string>([
+    ...(local.meta.deletedVoiceNoteIds ?? []),
+    ...(remote.meta.deletedVoiceNoteIds ?? []),
+  ]);
 
   const localPristine =
-    local.pages.every((p) => isPristineOrEmptyPage(p)) && local.voiceNotes.length === 0;
+    local.pages.every((p) => isPristineOrEmptyPage(p)) &&
+    local.voiceNotes.length === 0 &&
+    (local.meta.deletedPageIds?.length ?? 0) === 0;
 
   const remoteNewerMeta =
     new Date(remote.meta.updatedAt) > new Date(local.meta.updatedAt) || localPristine;
 
-  const mergedMeta: DiaryMetadata = remoteNewerMeta
-    ? { ...local.meta, ...remote.meta }
-    : { ...remote.meta, ...local.meta };
+  const mergedMeta: DiaryMetadata = {
+    ...(remoteNewerMeta
+      ? { ...local.meta, ...remote.meta }
+      : { ...remote.meta, ...local.meta }),
+    deletedPageIds: Array.from(deletedPageSet),
+    deletedVoiceNoteIds: Array.from(deletedVoiceSet),
+  };
 
   const entryMap = new Map<string, DiaryEntry>();
-  for (const e of local.entries) entryMap.set(e.id, e);
-  for (const re of remote.entries) {
+  if (!localPristine) {
+    for (const e of local.entries) entryMap.set(e.id, e);
+  }
+  for (const re of remote.entries ?? []) {
     const existing = entryMap.get(re.id);
     if (!existing || new Date(re.updatedAt) > new Date(existing.updatedAt)) {
       entryMap.set(re.id, re);
@@ -483,8 +545,15 @@ export function mergeBookPayloads(
   }
 
   const pageByNum = new Map<number, DiaryPageData>();
-  for (const p of local.pages) pageByNum.set(p.pageNumber, p);
+  if (!localPristine) {
+    for (const p of local.pages) {
+      if (!deletedPageSet.has(p.id)) {
+        pageByNum.set(p.pageNumber, normalizeMergedPage(p));
+      }
+    }
+  }
   for (const rp of remote.pages) {
+    if (deletedPageSet.has(rp.id)) continue;
     const existing = pageByNum.get(rp.pageNumber);
     const existingEmpty = existing ? isPristineOrEmptyPage(existing) : true;
     const remoteHasContent = !isPristineOrEmptyPage(rp);
@@ -506,37 +575,62 @@ export function mergeBookPayloads(
       new Date(rp.updatedAt) > new Date(existing.updatedAt) ||
       (existingEmpty && remoteHasContent)
     ) {
-      pageByNum.set(rp.pageNumber, {
-        ...rp,
-        images: mergedRemoteImages,
-        stickyNotes: rp.stickyNotes ?? [],
-        readableDriveFileId: rp.readableDriveFileId ?? existing?.readableDriveFileId,
-      });
+      pageByNum.set(
+        rp.pageNumber,
+        normalizeMergedPage({
+          ...rp,
+          images: mergedRemoteImages,
+          stickyNotes: rp.stickyNotes ?? [],
+          readableDriveFileId: rp.readableDriveFileId ?? existing?.readableDriveFileId,
+        })
+      );
     } else if (existing) {
       // Preserve driveFileIds discovered from remote even when local edit is newer
       const remoteImagesById = new Map((rp.images ?? []).map((i) => [i.id, i]));
-      pageByNum.set(rp.pageNumber, {
-        ...existing,
-        readableDriveFileId: existing.readableDriveFileId ?? rp.readableDriveFileId,
-        images: (existing.images ?? []).map((img) => ({
-          ...img,
-          driveFileId: img.driveFileId ?? remoteImagesById.get(img.id)?.driveFileId,
-        })),
-      });
+      pageByNum.set(
+        rp.pageNumber,
+        normalizeMergedPage({
+          ...existing,
+          readableDriveFileId: existing.readableDriveFileId ?? rp.readableDriveFileId,
+          images: (existing.images ?? []).map((img) => ({
+            ...img,
+            driveFileId: img.driveFileId ?? remoteImagesById.get(img.id)?.driveFileId,
+          })),
+        })
+      );
+    }
+  }
+
+  // Fallback to local pages if remote had zero non-deleted pages
+  if (pageByNum.size === 0) {
+    for (const p of local.pages) {
+      pageByNum.set(p.pageNumber, normalizeMergedPage(p));
     }
   }
 
   const voiceMap = new Map<string, VoiceNoteMeta>();
-  for (const v of local.voiceNotes) voiceMap.set(v.id, v);
-  for (const rv of remote.voiceNotes) {
-    const existing = voiceMap.get(rv.id);
-    voiceMap.set(rv.id, existing ? { ...rv, ...existing, driveFileId: rv.driveFileId ?? existing.driveFileId } : rv);
+  if (!localPristine) {
+    for (const v of local.voiceNotes) {
+      if (!deletedVoiceSet.has(v.id)) voiceMap.set(v.id, v);
+    }
   }
+  for (const rv of remote.voiceNotes ?? []) {
+    if (deletedVoiceSet.has(rv.id)) continue;
+    const existing = voiceMap.get(rv.id);
+    voiceMap.set(
+      rv.id,
+      existing ? { ...rv, ...existing, driveFileId: rv.driveFileId ?? existing.driveFileId } : rv
+    );
+  }
+
+  const sortedPages = Array.from(pageByNum.values()).sort(
+    (a, b) => a.pageNumber - b.pageNumber
+  );
 
   return {
     meta: mergedMeta,
     entries: Array.from(entryMap.values()),
-    pages: Array.from(pageByNum.values()).sort((a, b) => a.pageNumber - b.pageNumber),
+    pages: sortedPages,
     voiceNotes: Array.from(voiceMap.values()),
   };
 }
@@ -626,125 +720,143 @@ export async function syncWithGoogleDrive(
     throw new Error('Google Drive is not connected.');
   }
 
-  const { diaryFolderId, voiceFolderId, photosFolderId, readableFolderId } =
-    await ensureDiaryFolders(session.accessToken);
-  const existingFile = await findFileInDrive(
-    session.accessToken,
-    DRIVE_BOOK_FILENAME,
-    diaryFolderId
-  );
-
-  let remotePayload: DriveBookPayload | null = null;
-  if (existingFile && !forceLocalOverwrite) {
-    const dl = await driveFetch(
-      `https://www.googleapis.com/drive/v3/files/${existingFile.id}?alt=media`,
-      session.accessToken
+  const runSyncAttempt = async () => {
+    const { diaryFolderId, voiceFolderId, photosFolderId, readableFolderId } =
+      await ensureDiaryFolders(session.accessToken);
+    const existingFile = await findFileInDrive(
+      session.accessToken,
+      DRIVE_BOOK_FILENAME,
+      diaryFolderId
     );
-    if (dl.ok) {
-      remotePayload = (await dl.json()) as DriveBookPayload;
-    }
-  }
 
-  const merged = mergeBookPayloads(local, remotePayload);
-
-  // 1. Upload any newly added photos to Drive /Photos/ so diary-book.json stays tiny
-  for (const page of merged.pages) {
-    if (!page.images || page.images.length === 0) continue;
-    for (const img of page.images) {
-      if (!img.driveFileId && img.dataUrl.startsWith('data:')) {
-        const blob = dataUrlToBlob(img.dataUrl);
-        const uploaded = await uploadMultipartFile(session.accessToken, {
-          name: `${img.id}.jpg`,
-          parentId: photosFolderId,
-          mimeType: blob.type || 'image/jpeg',
-          body: blob,
-        });
-        img.driveFileId = uploaded.id;
+    let remotePayload: DriveBookPayload | null = null;
+    if (existingFile && !forceLocalOverwrite) {
+      const dl = await driveFetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(existingFile.id)}?alt=media`,
+        session.accessToken
+      );
+      if (dl.ok) {
+        const parsed = (await dl.json()) as Partial<DriveBookPayload>;
+        if (parsed && parsed.meta && Array.isArray(parsed.pages)) {
+          remotePayload = parsed as DriveBookPayload;
+        }
       }
     }
-  }
 
-  // 2. Upload any local voice notes missing from Google Drive
-  for (const vn of merged.voiceNotes) {
-    if (!vn.driveFileId) {
-      const blob = await getLocalVoiceBlob(vn.id);
-      if (blob) {
-        const uploaded = await uploadMultipartFile(session.accessToken, {
-          name: `${vn.id}.webm`,
-          parentId: voiceFolderId,
-          mimeType: vn.mimeType || 'audio/webm',
-          body: blob,
-        });
-        vn.driveFileId = uploaded.id;
+    const merged = mergeBookPayloads(local, remotePayload);
+
+    // 1. Upload any newly added photos to Drive /Photos/ so diary-book.json stays tiny
+    for (const page of merged.pages) {
+      if (!page.images || page.images.length === 0) continue;
+      for (const img of page.images) {
+        if (!img.driveFileId && img.dataUrl.startsWith('data:image/')) {
+          const blob = dataUrlToBlob(img.dataUrl);
+          const uploaded = await uploadMultipartFile(session.accessToken, {
+            name: `${img.id}.jpg`,
+            parentId: photosFolderId,
+            mimeType: blob.type || 'image/jpeg',
+            body: blob,
+          });
+          img.driveFileId = uploaded.id;
+        }
       }
     }
-  }
 
-  // 3. Mirror only modified non-empty pages as readable .txt files in /Readable Pages/
-  const stamps = loadReadableStamps();
-  for (const page of merged.pages) {
-    if (isPristineOrEmptyPage(page)) continue;
-    const stampKey = `${page.id}:${page.pageNumber}`;
-    if (!forceLocalOverwrite && stamps[stampKey] === page.updatedAt && page.readableDriveFileId) {
-      continue;
+    // 2. Upload any local voice notes missing from Google Drive
+    for (const vn of merged.voiceNotes) {
+      if (!vn.driveFileId) {
+        const blob = await getLocalVoiceBlob(vn.id);
+        if (blob) {
+          const uploaded = await uploadMultipartFile(session.accessToken, {
+            name: `${vn.id}.webm`,
+            parentId: voiceFolderId,
+            mimeType: vn.mimeType || 'audio/webm',
+            body: blob,
+          });
+          vn.driveFileId = uploaded.id;
+        }
+      }
     }
-    const padNum = String(page.pageNumber).padStart(3, '0');
-    const filename = `Page-${padNum} (${page.entryDate}).txt`;
-    const readableText = buildReadablePageText(page);
-    const uploadedReadable = await uploadMultipartFile(session.accessToken, {
-      existingFileId: page.readableDriveFileId,
-      name: filename,
-      parentId: readableFolderId,
-      mimeType: 'text/plain',
-      body: readableText,
+
+    // 3. Mirror only modified non-empty pages as readable .txt files in /Readable Pages/
+    const stamps = loadReadableStamps();
+    for (const page of merged.pages) {
+      if (isPristineOrEmptyPage(page)) continue;
+      const stampKey = `${page.id}:${page.pageNumber}`;
+      if (!forceLocalOverwrite && stamps[stampKey] === page.updatedAt && page.readableDriveFileId) {
+        continue;
+      }
+      const padNum = String(page.pageNumber).padStart(3, '0');
+      const filename = `Page-${padNum} (${page.entryDate}).txt`;
+      const readableText = buildReadablePageText(page);
+      const uploadedReadable = await uploadMultipartFile(session.accessToken, {
+        existingFileId: page.readableDriveFileId,
+        name: filename,
+        parentId: readableFolderId,
+        mimeType: 'text/plain',
+        body: readableText,
+      });
+      page.readableDriveFileId = uploadedReadable.id;
+      stamps[stampKey] = page.updatedAt;
+    }
+    saveReadableStamps(stamps);
+
+    // 4. Strip heavy base64 dataUrls from diary-book.json whenever photo exists in Drive /Photos/
+    const slimPagesForDrive: DiaryPageData[] = merged.pages.map((p) => ({
+      ...p,
+      images: (p.images ?? []).map((img) => ({
+        ...img,
+        dataUrl: img.driveFileId ? '' : img.dataUrl,
+      })),
+    }));
+
+    const payload: DriveBookPayload = {
+      schemaVersion: 1,
+      meta: merged.meta,
+      entries: merged.entries,
+      pages: slimPagesForDrive,
+      voiceNotes: merged.voiceNotes,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await uploadMultipartFile(session.accessToken, {
+      existingFileId: existingFile?.id,
+      name: DRIVE_BOOK_FILENAME,
+      parentId: diaryFolderId,
+      mimeType: 'application/json',
+      body: JSON.stringify(payload),
     });
-    page.readableDriveFileId = uploadedReadable.id;
-    stamps[stampKey] = page.updatedAt;
+
+    return {
+      ...merged,
+      email: session.email,
+      folderId: diaryFolderId,
+    };
+  };
+
+  try {
+    return await runSyncAttempt();
+  } catch (err) {
+    // If cached folder IDs were deleted/trashed in Drive, invalidate cache and retry once
+    if (err instanceof Error && /File not found/i.test(err.message)) {
+      cachedFolders = null;
+      return await runSyncAttempt();
+    }
+    throw err;
   }
-  saveReadableStamps(stamps);
-
-  // 4. Strip heavy base64 dataUrls from diary-book.json whenever photo exists in Drive /Photos/
-  const slimPagesForDrive: DiaryPageData[] = merged.pages.map((p) => ({
-    ...p,
-    images: (p.images ?? []).map((img) => ({
-      ...img,
-      dataUrl: img.driveFileId ? '' : img.dataUrl,
-    })),
-  }));
-
-  const payload: DriveBookPayload = {
-    schemaVersion: 1,
-    meta: merged.meta,
-    entries: merged.entries,
-    pages: slimPagesForDrive,
-    voiceNotes: merged.voiceNotes,
-    updatedAt: new Date().toISOString(),
-  };
-
-  await uploadMultipartFile(session.accessToken, {
-    existingFileId: existingFile?.id,
-    name: DRIVE_BOOK_FILENAME,
-    parentId: diaryFolderId,
-    mimeType: 'application/json',
-    body: JSON.stringify(payload),
-  });
-
-  return {
-    ...merged,
-    email: session.email,
-    folderId: diaryFolderId,
-  };
 }
 
 export async function downloadDriveImageAsDataUrl(driveFileId: string): Promise<string | null> {
+  if (!isValidDriveId(driveFileId)) return null;
   const session = await getValidGoogleSession();
   if (!session) return null;
   const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
     session.accessToken
   );
   if (!res.ok) return null;
   const blob = await res.blob();
+  if (blob.type && !blob.type.startsWith('image/')) return null;
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
@@ -754,10 +866,11 @@ export async function downloadDriveImageAsDataUrl(driveFileId: string): Promise<
 }
 
 export async function downloadVoiceFromGoogleDrive(driveFileId: string): Promise<Blob | null> {
+  if (!isValidDriveId(driveFileId)) return null;
   const session = await getValidGoogleSession();
   if (!session) return null;
   const res = await driveFetch(
-    `https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media`,
     session.accessToken
   );
   if (!res.ok) return null;
@@ -765,11 +878,19 @@ export async function downloadVoiceFromGoogleDrive(driveFileId: string): Promise
 }
 
 export async function deleteDriveFile(driveFileId: string): Promise<void> {
+  if (!isValidDriveId(driveFileId)) return;
   const session = await getValidGoogleSession();
   if (!session) return;
-  await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}`, session.accessToken, {
-    method: 'DELETE',
-  });
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}`,
+    session.accessToken,
+    {
+      method: 'DELETE',
+    }
+  );
+  if (!res.ok && res.status !== 404) {
+    throw new Error(await readGoogleError(res, 'Failed to delete file from Google Drive'));
+  }
 }
 
 export async function burnBookInGoogleDrive(

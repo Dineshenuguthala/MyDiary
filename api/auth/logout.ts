@@ -13,8 +13,21 @@ import {
 } from '../_lib/oauthCookie.js';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const cfg = getGoogleServerConfig();
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
   const origin = getRequestOrigin(req);
+  const reqOrigin = req.headers.origin;
+  const fetchSite = req.headers['sec-fetch-site'];
+  if ((reqOrigin && reqOrigin !== origin) || (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'same-site')) {
+    sendJson(res, 403, { error: 'Forbidden cross-origin logout' });
+    return;
+  }
+
+  const cfg = getGoogleServerConfig();
   const secure = isHttpsOrigin(origin);
 
   if (cfg) {

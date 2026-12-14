@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { INK_PALETTE } from '../lib/ink';
+import { isSafeImageDataUrl } from '../lib/storage';
 import type { InkColor, ScriptMode, SyncStatus, WritingMode } from '../types/diary';
 
 interface DeskTrayProps {
@@ -116,7 +117,9 @@ export function DeskTray({
         canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          onUploadImage(rawUrl);
+          if (isSafeImageDataUrl(rawUrl)) {
+            onUploadImage(rawUrl);
+          }
           return;
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -171,10 +174,16 @@ export function DeskTray({
               }}
               title="Click to jump to a specific page"
             >
-              {isPortrait
-                ? `Page ${leftPageNumber}`
-                : `Page ${leftPageNumber} / ${rightPageNumber}`}{' '}
-              <span className="page-total-muted">of {totalPages}</span>
+              {isPortrait ? (
+                <>
+                  {leftPageNumber} <span className="page-total-muted">/ {totalPages}</span>
+                </>
+              ) : (
+                <>
+                  Page {leftPageNumber} / {rightPageNumber}{' '}
+                  <span className="page-total-muted">of {totalPages}</span>
+                </>
+              )}
             </button>
 
             {jumpOpen && (
@@ -330,7 +339,7 @@ export function DeskTray({
         <div className="tray-divider" aria-hidden="true" />
 
         {/* Writing Mode Controls */}
-        <div className="mode-group" role="group" aria-label="Writing tools">
+        <div className="mode-group mode-group-tools" role="group" aria-label="Writing tools">
           <button
             type="button"
             className={`tray-tool-btn ${writingMode === 'type' ? 'is-active' : ''}`}
@@ -338,7 +347,7 @@ export function DeskTray({
             title="Keyboard fountain pen writing"
           >
             <Feather size={14} />
-            <span>Fountain Type</span>
+            <span>{isPortrait ? 'Type' : 'Fountain Type'}</span>
           </button>
 
           <button
@@ -348,7 +357,7 @@ export function DeskTray({
             title="Freehand handwriting with mouse, touch, or stylus"
           >
             <PenTool size={14} />
-            <span>Handwriting</span>
+            <span>{isPortrait ? 'Draw' : 'Handwriting'}</span>
           </button>
 
           <button
@@ -358,7 +367,7 @@ export function DeskTray({
             title="Erase freehand ink strokes"
           >
             <Eraser size={14} />
-            <span>Eraser</span>
+            <span>{isPortrait ? 'Erase' : 'Eraser'}</span>
           </button>
 
           {writingMode === 'handwriting' && (
@@ -377,7 +386,7 @@ export function DeskTray({
             </div>
           )}
 
-          {writingMode === 'type' && (
+          {!isPortrait && writingMode === 'type' && (
             <button
               type="button"
               className={`tray-tool-btn quill-toggle ${showQuill ? 'is-active' : ''}`}
@@ -395,14 +404,22 @@ export function DeskTray({
             title="Switch between English and Tenglish → తెలుగు transliteration"
           >
             <Languages size={14} />
-            <span>{scriptMode === 'telugu' ? 'తెలుగు (Tenglish)' : 'English'}</span>
+            <span>
+              {scriptMode === 'telugu'
+                ? isPortrait
+                  ? 'తెలుగు'
+                  : 'తెలుగు (Tenglish)'
+                : isPortrait
+                  ? 'EN'
+                  : 'English'}
+            </span>
           </button>
         </div>
 
         <div className="tray-divider" aria-hidden="true" />
 
         {/* Photos, Sticky Slips, Voice Notes & Burn */}
-        <div className="mode-group">
+        <div className="mode-group mode-group-actions">
           <input
             ref={fileInputRef}
             type="file"
@@ -427,7 +444,7 @@ export function DeskTray({
             title="Stick a small parchment note slip for short words"
           >
             <StickyNote size={14} />
-            <span>Stick Note</span>
+            <span>{isPortrait ? 'Note' : 'Stick Note'}</span>
           </button>
 
           <button
@@ -441,7 +458,9 @@ export function DeskTray({
             }
           >
             {isOnCall ? <PhoneOff size={14} /> : <PhoneCall size={14} />}
-            <span>{isOnCall ? `On Call ${mins}:${secs}` : 'Voice Call'}</span>
+            <span>
+              {isOnCall ? `${mins}:${secs}` : isPortrait ? 'Voice' : 'Voice Call'}
+            </span>
           </button>
 
           <button

@@ -93,6 +93,8 @@ export interface DiaryMetadata {
   activeInkColor: InkColor;
   scriptMode?: ScriptMode;
   showQuill: boolean;
+  deletedPageIds?: string[];
+  deletedVoiceNoteIds?: string[];
   updatedAt: string;
 }
 

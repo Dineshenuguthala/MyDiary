@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Palette, X } from 'lucide-react';
 import { downloadDriveImageAsDataUrl } from '../lib/googleDrive';
+import { isSafeImageDataUrl } from '../lib/storage';
 import { transliterateTenglishText } from '../lib/tenglishToTelugu';
 import type {
   PageImageItem,
@@ -193,7 +194,7 @@ export function PageAttachmentsLayer({
           >
             <X size={11} />
           </button>
-          {img.dataUrl ? (
+          {img.dataUrl && isSafeImageDataUrl(img.dataUrl) ? (
             <img src={img.dataUrl} alt={img.caption || 'Diary photo'} draggable={false} />
           ) : (
             <div className="photo-loading-placeholder">Loading photo...</div>

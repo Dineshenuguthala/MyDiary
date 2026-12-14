@@ -50,3 +50,11 @@ export const BOOK_METRICS = {
   lineHeight: 24,
   linesPerPage: 21,
 } as const;
+
+/** Sleeker outer bezel for single-page mobile portrait so writing text appears larger */
+export const PORTRAIT_BOOK_METRICS = {
+  pageWidth: 456,
+  pageHeight: 626,
+  boardWidth: 472,
+  boardHeight: 642,
+} as const;

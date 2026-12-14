@@ -41,16 +41,34 @@ export function getGoogleServerConfig(): {
 }
 
 export function getRequestOrigin(req: IncomingMessage): string {
+  const configuredOrigin = (process.env.APP_ORIGIN || '').trim().replace(/\/+$/, '');
+  if (configuredOrigin && /^https?:\/\/[a-zA-Z0-9.-]+(?::\d+)?$/.test(configuredOrigin)) {
+    return configuredOrigin;
+  }
   const protoHeader = req.headers['x-forwarded-proto'];
   const hostHeader = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:5173';
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const host = /^[a-zA-Z0-9.-]+(?::\d+)?$/.test(rawHost) ? rawHost : 'localhost:5173';
   const protoRaw = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
-  const proto = protoRaw || (host.startsWith('localhost') || host.startsWith('127.') ? 'http' : 'https');
+  const proto =
+    protoRaw === 'http' || protoRaw === 'https'
+      ? protoRaw
+      : host.startsWith('localhost') || host.startsWith('127.')
+        ? 'http'
+        : 'https';
   return `${proto}://${host}`;
 }
 
 function deriveKey(secret: string): Buffer {
-  return crypto.createHash('sha256').update(secret).digest();
+  return Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from('vellum-quill-cookie-salt-v1', 'utf8'),
+      Buffer.from('aes-256-gcm-auth-cookie', 'utf8'),
+      32
+    )
+  );
 }
 
 export function encryptPayload(payload: unknown, secret: string): string {

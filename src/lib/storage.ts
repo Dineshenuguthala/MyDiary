@@ -255,6 +255,28 @@ export function createBlankPage(
   };
 }
 
+export function isSafeImageDataUrl(url: string): boolean {
+  return /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(url.trim());
+}
+
+export function ensureEvenPages(
+  pages: DiaryPageData[],
+  meta: DiaryMetadata
+): DiaryPageData[] {
+  const sorted = [...pages].sort((a, b) => a.pageNumber - b.pageNumber);
+  if (sorted.length === 0) return sorted;
+  if (sorted.length % 2 === 0) return sorted;
+  const last = sorted[sorted.length - 1];
+  const extra = createBlankPage(
+    meta.id,
+    last.pageNumber + 1,
+    last.entryId,
+    last.entryDate,
+    meta.activeInkColor
+  );
+  return [...sorted, extra];
+}
+
 export async function loadLocalBookState(): Promise<{
   meta: DiaryMetadata;
   entries: DiaryEntry[];
@@ -496,7 +518,7 @@ export async function syncWithSupabase(local: {
 
   // Upsert entries
   if (mergedEntries.length > 0) {
-    await supabase.from('diary_entries').upsert(
+    const { error: upsertEntriesErr } = await supabase.from('diary_entries').upsert(
       mergedEntries.map((e) => ({
         id: e.id,
         diary_id: diaryId,
@@ -507,6 +529,7 @@ export async function syncWithSupabase(local: {
         updated_at: e.updatedAt,
       }))
     );
+    if (upsertEntriesErr) throw upsertEntriesErr;
   }
 
   // 3. Fetch remote pages
@@ -517,10 +540,18 @@ export async function syncWithSupabase(local: {
     .order('page_number', { ascending: true });
   if (pageErr) throw pageErr;
 
+  const deletedPageSet = new Set(activeMeta.deletedPageIds ?? []);
+  const deletedVoiceSet = new Set(activeMeta.deletedVoiceNoteIds ?? []);
+
   const pageByNumber = new Map<number, DiaryPageData>();
-  for (const p of localPages) pageByNumber.set(p.pageNumber, p);
+  for (const p of localPages) {
+    if (!deletedPageSet.has(p.id)) {
+      pageByNumber.set(p.pageNumber, p);
+    }
+  }
 
   for (const rp of remotePagesRaw ?? []) {
+    if (deletedPageSet.has(rp.id)) continue;
     const mapped: DiaryPageData = {
       id: rp.id,
       diaryId: rp.diary_id,
@@ -590,7 +621,7 @@ export async function syncWithSupabase(local: {
     if (upsertErr) throw upsertErr;
   }
 
-  await supabase.from('diaries').upsert({
+  const { error: diaryUpsertErr } = await supabase.from('diaries').upsert({
     id: diaryId,
     user_id: userId,
     title: activeMeta.title,
@@ -600,6 +631,16 @@ export async function syncWithSupabase(local: {
     script_mode: activeMeta.scriptMode ?? 'english',
     updated_at: activeMeta.updatedAt,
   });
+  if (diaryUpsertErr) throw diaryUpsertErr;
+
+  // Delete any orphaned trailing page numbers in Supabase after a page burn
+  if (mergedPages.length > 0) {
+    await supabase
+      .from('diary_pages')
+      .delete()
+      .eq('diary_id', diaryId)
+      .gt('page_number', mergedPages[mergedPages.length - 1].pageNumber);
+  }
 
   // 4. Voice notes metadata sync + upload missing blobs
   const { data: remoteVoiceRaw } = await supabase
@@ -608,8 +649,11 @@ export async function syncWithSupabase(local: {
     .eq('diary_id', diaryId);
 
   const voiceMap = new Map<string, VoiceNoteMeta>();
-  for (const v of local.voiceNotes) voiceMap.set(v.id, { ...v, diaryId });
+  for (const v of local.voiceNotes) {
+    if (!deletedVoiceSet.has(v.id)) voiceMap.set(v.id, { ...v, diaryId });
+  }
   for (const rv of remoteVoiceRaw ?? []) {
+    if (deletedVoiceSet.has(rv.id)) continue;
     voiceMap.set(rv.id, {
       id: rv.id,
       diaryId: rv.diary_id,
@@ -674,6 +718,19 @@ export async function syncWithSupabase(local: {
   };
 }
 
+export async function deleteVoiceNoteInCloud(note: VoiceNoteMeta): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  if (!session?.user) return;
+  if (note.storagePath) {
+    await supabase.storage.from('voice-notes').remove([note.storagePath]);
+  }
+  await supabase.from('voice_notes').delete().eq('id', note.id);
+}
+
 export async function persistMergedBookLocally(data: {
   meta: DiaryMetadata;
   entries: DiaryEntry[];
@@ -685,6 +742,21 @@ export async function persistMergedBookLocally(data: {
   for (const oldPage of currentLocalPages) {
     if (!validPageIds.has(oldPage.id)) {
       await idbDelete(STORES.pages, oldPage.id);
+    }
+  }
+  const validEntryIds = new Set(data.entries.map((e) => e.id));
+  const currentLocalEntries = await idbGetAll<DiaryEntry>(STORES.entries);
+  for (const oldEntry of currentLocalEntries) {
+    if (!validEntryIds.has(oldEntry.id)) {
+      await idbDelete(STORES.entries, oldEntry.id);
+    }
+  }
+  const validVoiceIds = new Set(data.voiceNotes.map((v) => v.id));
+  const currentLocalVoices = await idbGetAll<VoiceNoteMeta>(STORES.voiceNotes);
+  for (const oldVoice of currentLocalVoices) {
+    if (!validVoiceIds.has(oldVoice.id)) {
+      await idbDelete(STORES.voiceNotes, oldVoice.id);
+      await idbDelete(STORES.voiceBlobs, oldVoice.id);
     }
   }
   const existingMetas = await idbGetAll<DiaryMetadata>(STORES.meta);

@@ -21,6 +21,7 @@ const SearchDrawer = lazy(() =>
   import('./components/SearchDrawer').then((m) => ({ default: m.SearchDrawer }))
 );
 import { formatDiaryDate, generateUuid, getTodayIsoDate } from './lib/dateUtils';
+import { PORTRAIT_BOOK_METRICS } from './lib/ink';
 import {
   isDocEmpty,
   prependBlocksToDoc,
@@ -45,7 +46,10 @@ import {
   createEmptyDoc,
   deleteLocalPage,
   deleteLocalVoiceNote,
+  deleteVoiceNoteInCloud,
+  ensureEvenPages,
   fetchVoiceNoteBlob,
+  isSafeImageDataUrl,
   loadLocalBookState,
   persistMergedBookLocally,
   saveLocalEntry,
@@ -68,22 +72,31 @@ import type {
   WritingMode,
 } from './types/diary';
 
-function computeResponsiveLayout(): {
+function computeResponsiveLayout(stableHeight?: number): {
   isPortrait: boolean;
   closedScale: number;
   openScale: number;
 } {
   const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const vh = stableHeight ?? window.innerHeight;
   const isPortrait = vw < 780;
 
   const closedScale = Math.max(
-    0.44,
+    0.46,
     Math.min(1.08, Math.min((vw - 24) / 576, (vh - 90) / 768))
   );
 
   const openScale = isPortrait
-    ? Math.max(0.42, Math.min(1.06, Math.min((vw - 14) / 578, (vh - 120) / 748)))
+    ? Math.max(
+        0.52,
+        Math.min(
+          1.12,
+          Math.min(
+            (vw - 8) / PORTRAIT_BOOK_METRICS.boardWidth,
+            (vh - 154) / PORTRAIT_BOOK_METRICS.boardHeight
+          )
+        )
+      )
     : Math.max(0.35, Math.min(1.12, Math.min((vw - 40) / 1116, (vh - 146) / 748)));
 
   return {
@@ -142,102 +155,215 @@ export function App() {
 
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const syncDebounceRef = useRef<number | null>(null);
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
+  const syncQueuedRef = useRef(false);
+  const viewportTrackerRef = useRef({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1024,
+    maxPortraitHeight: typeof window !== 'undefined' ? window.innerHeight : 768,
+  });
 
-  // Responsive viewport scaling while preserving fixed logical page size
+  // Responsive viewport scaling while ignoring mobile virtual-keyboard height shrinks
   useEffect(() => {
-    const onResize = () => setLayout(computeResponsiveLayout());
+    const onResize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const tracker = viewportTrackerRef.current;
+      const widthChanged = Math.abs(vw - tracker.width) > 4;
+      if (widthChanged) {
+        tracker.width = vw;
+        tracker.maxPortraitHeight = vh;
+      } else if (vh > tracker.maxPortraitHeight) {
+        tracker.maxPortraitHeight = vh;
+      }
+      const effectiveVh = vw < 780 ? tracker.maxPortraitHeight : vh;
+      setLayout(computeResponsiveLayout(effectiveVh));
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const runCloudSync = useCallback(async (forceDriveOverwrite = false, throwOnError = false) => {
-    if (!metaRef.current) return;
+  const applySyncedSnapshotToUi = useCallback(
+    (
+      snapshot: {
+        meta: DiaryMetadata;
+        entries: DiaryEntry[];
+        pages: DiaryPageData[];
+        voiceNotes: VoiceNoteMeta[];
+      },
+      navigateToSavedPage: boolean
+    ) => {
+      const paddedPages = ensureEvenPages(snapshot.pages, snapshot.meta);
+      metaRef.current = snapshot.meta;
+      entriesRef.current = snapshot.entries;
+      pagesRef.current = paddedPages;
+      voiceNotesRef.current = snapshot.voiceNotes;
 
-    const driveSession = await getValidGoogleSession();
-    const supabase = getSupabaseClient();
-    const supaSession = supabase ? (await supabase.auth.getSession()).data.session : null;
+      setMeta(snapshot.meta);
+      setEntries(snapshot.entries);
+      setPages(paddedPages);
+      setVoiceNotes(snapshot.voiceNotes);
 
-    if (!driveSession && !supaSession) {
-      setSyncStatus('local-only');
-      return;
-    }
+      const isPortraitNow = window.innerWidth < 780;
+      const targetPage = Math.max(
+        1,
+        Math.min(
+          snapshot.meta.stoppedAtPage ?? snapshot.meta.lastPageNumber ?? 1,
+          paddedPages.length
+        )
+      );
 
-    setSyncStatus('syncing');
-    setSyncError(null);
-    try {
-      let currentSnapshot = {
-        meta: metaRef.current,
-        entries: entriesRef.current,
-        pages: pagesRef.current,
-        voiceNotes: voiceNotesRef.current,
-      };
-      let anySynced = false;
-
-      if (driveSession) {
-        const driveMerged = await syncWithGoogleDrive(currentSnapshot, forceDriveOverwrite);
-        await persistMergedBookLocally(driveMerged);
-        currentSnapshot = {
-          meta: driveMerged.meta,
-          entries: driveMerged.entries,
-          pages: driveMerged.pages,
-          voiceNotes: driveMerged.voiceNotes,
-        };
-        setGoogleEmail(driveMerged.email);
-        setDriveFolderId(driveMerged.folderId);
-        anySynced = true;
-      }
-
-      if (supaSession) {
-        const supaMerged = await syncWithSupabase(currentSnapshot);
-        if (supaMerged.synced) {
-          currentSnapshot = {
-            meta: supaMerged.meta,
-            entries: supaMerged.entries,
-            pages: supaMerged.pages,
-            voiceNotes: supaMerged.voiceNotes,
-          };
-          anySynced = true;
-        }
-      }
-
-      if (anySynced) {
-        setMeta(currentSnapshot.meta);
-        setEntries(currentSnapshot.entries);
-        setPages(currentSnapshot.pages);
-        setVoiceNotes(currentSnapshot.voiceNotes);
-        setSyncStatus('synced');
+      if (navigateToSavedPage) {
+        const nextSpread = isPortraitNow
+          ? targetPage - 1
+          : targetPage % 2 === 1
+            ? targetPage - 1
+            : targetPage - 2;
+        setCurrentSpreadIndex(Math.max(0, nextSpread));
+        setActivePageNumber(targetPage);
       } else {
-        setSyncStatus('local-only');
+        setActivePageNumber((prev) => Math.max(1, Math.min(prev, paddedPages.length)));
       }
-    } catch (err: any) {
-      const msg = err?.message ?? 'Sync failed.';
-      setSyncError(msg);
-      setSyncStatus(navigator.onLine ? 'error' : 'offline');
-      if (throwOnError) throw err;
-    }
-  }, []);
+
+      window.setTimeout(() => {
+        for (const p of paddedPages) {
+          bookRef.current?.syncPageEditor(p.pageNumber, p.contentJson);
+        }
+        if (navigateToSavedPage) {
+          bookRef.current?.goToPage(targetPage, false);
+        }
+      }, 60);
+    },
+    []
+  );
+
+  const runCloudSync = useCallback(
+    async (forceDriveOverwrite = false, throwOnError = false) => {
+      if (!metaRef.current) return;
+
+      // Prevent overlapping sync runs from creating duplicate Drive folders/files
+      if (syncInFlightRef.current) {
+        if (!throwOnError) {
+          syncQueuedRef.current = true;
+          return;
+        }
+        await syncInFlightRef.current.catch(() => {});
+      }
+
+      const execute = async () => {
+        do {
+          syncQueuedRef.current = false;
+          const prevPageCount = pagesRef.current.length;
+          const driveSession = await getValidGoogleSession();
+          const supabase = getSupabaseClient();
+          const supaSession = supabase ? (await supabase.auth.getSession()).data.session : null;
+
+          if (!driveSession && !supaSession) {
+            setSyncStatus('local-only');
+            return;
+          }
+
+          setSyncStatus('syncing');
+          setSyncError(null);
+          try {
+            let currentSnapshot = {
+              meta: metaRef.current!,
+              entries: entriesRef.current,
+              pages: pagesRef.current,
+              voiceNotes: voiceNotesRef.current,
+            };
+            let anySynced = false;
+
+            if (driveSession) {
+              const driveMerged = await syncWithGoogleDrive(currentSnapshot, forceDriveOverwrite);
+              const normalizedDrive = {
+                meta: driveMerged.meta,
+                entries: driveMerged.entries,
+                pages: ensureEvenPages(driveMerged.pages, driveMerged.meta),
+                voiceNotes: driveMerged.voiceNotes,
+              };
+              await persistMergedBookLocally(normalizedDrive);
+              currentSnapshot = normalizedDrive;
+              setGoogleEmail(driveMerged.email);
+              setDriveFolderId(driveMerged.folderId);
+              anySynced = true;
+            }
+
+            if (supaSession) {
+              const supaMerged = await syncWithSupabase(currentSnapshot);
+              if (supaMerged.synced) {
+                currentSnapshot = {
+                  meta: supaMerged.meta,
+                  entries: supaMerged.entries,
+                  pages: ensureEvenPages(supaMerged.pages, supaMerged.meta),
+                  voiceNotes: supaMerged.voiceNotes,
+                };
+                anySynced = true;
+              }
+            }
+
+            if (anySynced) {
+              const shouldNavigate =
+                currentSnapshot.pages.length !== prevPageCount ||
+                activePageRef.current > currentSnapshot.pages.length;
+              applySyncedSnapshotToUi(currentSnapshot, shouldNavigate);
+              setSyncStatus('synced');
+            } else {
+              setSyncStatus('local-only');
+            }
+          } catch (err: any) {
+            const msg = err?.message ?? 'Sync failed.';
+            setSyncError(msg);
+            setSyncStatus(navigator.onLine ? 'error' : 'offline');
+            if (throwOnError) throw err;
+            break;
+          }
+          forceDriveOverwrite = false;
+        } while (syncQueuedRef.current);
+      };
+
+      const promise = execute().finally(() => {
+        syncInFlightRef.current = null;
+      });
+      syncInFlightRef.current = promise;
+      await promise;
+    },
+    [applySyncedSnapshotToUi]
+  );
 
   const scheduleCloudSync = useCallback(() => {
     if (syncDebounceRef.current) {
       window.clearTimeout(syncDebounceRef.current);
     }
     syncDebounceRef.current = window.setTimeout(() => {
-      runCloudSync();
+      void runCloudSync();
     }, 1800);
   }, [runCloudSync]);
 
-  // Initial load from IndexedDB + optional Supabase restore
+  // Initial load from IndexedDB + optional Supabase / Google Drive restore
   useEffect(() => {
     let active = true;
     loadLocalBookState().then(async (initial) => {
       if (!active) return;
+      metaRef.current = initial.meta;
+      entriesRef.current = initial.entries;
+      pagesRef.current = initial.pages;
+      voiceNotesRef.current = initial.voiceNotes;
+
       setMeta(initial.meta);
       setEntries(initial.entries);
       setPages(initial.pages);
       setVoiceNotes(initial.voiceNotes);
 
-      const savedPage = Math.max(1, Math.min(initial.meta.lastPageNumber, initial.pages.length));
-      const spreadIdx = savedPage % 2 === 1 ? savedPage - 1 : savedPage - 2;
+      const savedPage = Math.max(
+        1,
+        Math.min(initial.meta.stoppedAtPage ?? initial.meta.lastPageNumber, initial.pages.length)
+      );
+      const isPortraitNow = window.innerWidth < 780;
+      const spreadIdx = isPortraitNow
+        ? savedPage - 1
+        : savedPage % 2 === 1
+          ? savedPage - 1
+          : savedPage - 2;
       setCurrentSpreadIndex(Math.max(0, spreadIdx));
       setActivePageNumber(savedPage);
       setLoaded(true);
@@ -277,13 +403,14 @@ export function App() {
 
           if (driveSession) {
             const driveMerged = await syncWithGoogleDrive(currentSnapshot);
-            await persistMergedBookLocally(driveMerged);
-            currentSnapshot = {
+            const normalizedDrive = {
               meta: driveMerged.meta,
               entries: driveMerged.entries,
-              pages: driveMerged.pages,
+              pages: ensureEvenPages(driveMerged.pages, driveMerged.meta),
               voiceNotes: driveMerged.voiceNotes,
             };
+            await persistMergedBookLocally(normalizedDrive);
+            currentSnapshot = normalizedDrive;
             if (active) {
               setGoogleEmail(driveMerged.email);
               setDriveFolderId(driveMerged.folderId);
@@ -297,7 +424,7 @@ export function App() {
               currentSnapshot = {
                 meta: supaMerged.meta,
                 entries: supaMerged.entries,
-                pages: supaMerged.pages,
+                pages: ensureEvenPages(supaMerged.pages, supaMerged.meta),
                 voiceNotes: supaMerged.voiceNotes,
               };
               didSync = true;
@@ -305,24 +432,14 @@ export function App() {
           }
 
           if (active && didSync) {
-            setMeta(currentSnapshot.meta);
-            setEntries(currentSnapshot.entries);
-            setPages(currentSnapshot.pages);
-            setVoiceNotes(currentSnapshot.voiceNotes);
+            applySyncedSnapshotToUi(currentSnapshot, true);
             setSyncStatus('synced');
-            const targetPage = Math.max(
-              1,
-              Math.min(currentSnapshot.meta.lastPageNumber, currentSnapshot.pages.length)
-            );
-            const nextSpread = targetPage % 2 === 1 ? targetPage - 1 : targetPage - 2;
-            setCurrentSpreadIndex(Math.max(0, nextSpread));
-            setActivePageNumber(targetPage);
-            window.setTimeout(() => {
-              bookRef.current?.goToPage(targetPage, false);
-            }, 80);
           }
-        } catch {
-          if (active) setSyncStatus('error');
+        } catch (err: any) {
+          if (active) {
+            setSyncError(err?.message ?? null);
+            setSyncStatus(navigator.onLine ? 'error' : 'offline');
+          }
         }
       }
     });
@@ -330,7 +447,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [applySyncedSnapshotToUi]);
 
   const updateMeta = useCallback(
     (updater: (prev: DiaryMetadata) => DiaryMetadata) => {
@@ -679,17 +796,17 @@ export function App() {
 
     const doomedPage = currentPages[targetIdx];
     if (doomedPage.readableDriveFileId) {
-      await deleteDriveFile(doomedPage.readableDriveFileId);
+      await deleteDriveFile(doomedPage.readableDriveFileId).catch(() => {});
     }
     for (const img of doomedPage.images ?? []) {
       if (img.driveFileId) {
-        await deleteDriveFile(img.driveFileId);
+        await deleteDriveFile(img.driveFileId).catch(() => {});
       }
     }
     const attachedVoice = voiceNotesRef.current.filter((v) => v.pageId === doomedPage.id);
     for (const vn of attachedVoice) {
       if (vn.driveFileId) {
-        await deleteDriveFile(vn.driveFileId);
+        await deleteDriveFile(vn.driveFileId).catch(() => {});
       }
       await deleteLocalVoiceNote(vn.id);
     }
@@ -698,7 +815,7 @@ export function App() {
     }
 
     await deleteLocalPage(doomedPage.id);
-    await burnPageInCloud(doomedPage.id);
+    await burnPageInCloud(doomedPage.id).catch(() => {});
 
     const now = new Date().toISOString();
     let nextPages: DiaryPageData[];
@@ -751,6 +868,10 @@ export function App() {
       ...m,
       lastPageNumber: nextSafePage,
       stoppedAtPage: nextStopped,
+      deletedPageIds: Array.from(new Set([...(m.deletedPageIds ?? []), doomedPage.id])),
+      deletedVoiceNoteIds: Array.from(
+        new Set([...(m.deletedVoiceNoteIds ?? []), ...attachedVoice.map((v) => v.id)])
+      ),
     }));
 
     window.setTimeout(() => {
@@ -804,29 +925,57 @@ export function App() {
     async (file: File) => {
       const text = await file.text();
       const parsed = JSON.parse(text) as DriveBookPayload;
-      if (!parsed?.meta || !Array.isArray(parsed?.pages) || parsed.pages.length === 0) {
+      if (
+        !parsed?.meta ||
+        typeof parsed.meta.id !== 'string' ||
+        !Array.isArray(parsed?.pages) ||
+        parsed.pages.length === 0 ||
+        parsed.pages.some(
+          (p) => typeof p?.id !== 'string' || typeof p?.pageNumber !== 'number' || !p?.contentJson
+        )
+      ) {
         throw new Error('Selected file is not a valid Vellum & Quill diary backup.');
       }
-      const normalizedPages = parsed.pages
-        .map((p) => ({
-          ...p,
-          images: p.images ?? [],
-          stickyNotes: p.stickyNotes ?? [],
-        }))
-        .sort((a, b) => a.pageNumber - b.pageNumber);
+      const sanitizedPages = parsed.pages.map((p) => ({
+        ...p,
+        handwritingStrokes: Array.isArray(p.handwritingStrokes) ? p.handwritingStrokes : [],
+        images: (Array.isArray(p.images) ? p.images : []).map((img) => ({
+          ...img,
+          dataUrl: img.dataUrl && isSafeImageDataUrl(img.dataUrl) ? img.dataUrl : '',
+        })),
+        stickyNotes: Array.isArray(p.stickyNotes) ? p.stickyNotes : [],
+      }));
+      const normalizedPages = ensureEvenPages(sanitizedPages, parsed.meta);
+      const safeEntries = Array.isArray(parsed.entries) ? parsed.entries : [];
+      const safeVoices = Array.isArray(parsed.voiceNotes) ? parsed.voiceNotes : [];
 
       await persistMergedBookLocally({
         meta: parsed.meta,
-        entries: parsed.entries ?? [],
+        entries: safeEntries,
         pages: normalizedPages,
-        voiceNotes: parsed.voiceNotes ?? [],
+        voiceNotes: safeVoices,
       });
 
+      metaRef.current = parsed.meta;
+      entriesRef.current = safeEntries;
+      pagesRef.current = normalizedPages;
+      voiceNotesRef.current = safeVoices;
+
       setMeta(parsed.meta);
-      setEntries(parsed.entries ?? []);
+      setEntries(safeEntries);
       setPages(normalizedPages);
-      setVoiceNotes(parsed.voiceNotes ?? []);
-      const targetPage = Math.max(1, Math.min(parsed.meta.lastPageNumber, normalizedPages.length));
+      setVoiceNotes(safeVoices);
+      const targetPage = Math.max(
+        1,
+        Math.min(parsed.meta.stoppedAtPage ?? parsed.meta.lastPageNumber ?? 1, normalizedPages.length)
+      );
+      const isPortraitNow = window.innerWidth < 780;
+      const spreadIdx = isPortraitNow
+        ? targetPage - 1
+        : targetPage % 2 === 1
+          ? targetPage - 1
+          : targetPage - 2;
+      setCurrentSpreadIndex(Math.max(0, spreadIdx));
       setActivePageNumber(targetPage);
       window.setTimeout(() => {
         for (const p of normalizedPages) {
@@ -1005,10 +1154,22 @@ export function App() {
         audioPlayerRef.current.pause();
         setPlayingNoteId(null);
       }
+      const target = voiceNotesRef.current.find((v) => v.id === id);
+      if (target?.driveFileId) {
+        await deleteDriveFile(target.driveFileId).catch(() => {});
+      }
+      if (target) {
+        await deleteVoiceNoteInCloud(target).catch(() => {});
+      }
       await deleteLocalVoiceNote(id);
       setVoiceNotes((prev) => prev.filter((v) => v.id !== id));
+      updateMeta((m) => ({
+        ...m,
+        deletedVoiceNoteIds: Array.from(new Set([...(m.deletedVoiceNoteIds ?? []), id])),
+      }));
+      scheduleCloudSync();
     },
-    [playingNoteId]
+    [playingNoteId, scheduleCloudSync, updateMeta]
   );
 
   const bookmarkCount = useMemo(() => pages.filter((p) => p.bookmarked).length, [pages]);
