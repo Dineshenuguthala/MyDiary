@@ -1,0 +1,730 @@
+import type {
+  DiaryEntry,
+  DiaryMetadata,
+  DiaryPageData,
+  VoiceNoteMeta,
+} from '../types/diary';
+import { formatWritingTime } from './dateUtils';
+import { extractPlainText } from './pagination';
+import { getLocalVoiceBlob } from './storage';
+
+const GOOGLE_CLIENT_ID_KEY = 'vellum_google_client_id';
+const GOOGLE_SESSION_KEY = 'vellum_google_session';
+const READABLE_SYNC_CACHE_KEY = 'vellum_drive_readable_stamps';
+const DRIVE_FOLDER_NAME = 'Vellum & Quill Diary';
+const DRIVE_BOOK_FILENAME = 'diary-book.json';
+const DRIVE_VOICE_FOLDER = 'Voice Notes';
+const DRIVE_PHOTOS_FOLDER = 'Photos';
+const DRIVE_READABLE_FOLDER = 'Readable Pages';
+const DRIVE_SCOPES = 'https://www.googleapis.com/auth/drive.file openid email profile';
+
+export interface GoogleSession {
+  accessToken: string;
+  email: string;
+  name: string;
+  expiresAt: number;
+}
+
+export interface DriveBookPayload {
+  schemaVersion: 1;
+  meta: DiaryMetadata;
+  entries: DiaryEntry[];
+  pages: DiaryPageData[];
+  voiceNotes: VoiceNoteMeta[];
+  updatedAt: string;
+}
+
+interface DriveFileMeta {
+  id: string;
+  name: string;
+  mimeType?: string;
+}
+
+let gisLoadPromise: Promise<void> | null = null;
+
+export function getGoogleClientId(): string | null {
+  const envId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+  if (envId && !envId.includes('your-google-oauth-client-id')) {
+    return envId.trim();
+  }
+  try {
+    const saved = localStorage.getItem(GOOGLE_CLIENT_ID_KEY);
+    return saved ? saved.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGoogleClientId(clientId: string): void {
+  localStorage.setItem(GOOGLE_CLIENT_ID_KEY, clientId.trim());
+}
+
+export function clearGoogleClientId(): void {
+  localStorage.removeItem(GOOGLE_CLIENT_ID_KEY);
+}
+
+export function getStoredGoogleSession(): GoogleSession | null {
+  try {
+    const raw = sessionStorage.getItem(GOOGLE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as GoogleSession;
+    if (!parsed.accessToken || Date.now() >= parsed.expiresAt - 30_000) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveGoogleSession(session: GoogleSession | null): void {
+  try {
+    if (!session) {
+      sessionStorage.removeItem(GOOGLE_SESSION_KEY);
+    } else {
+      sessionStorage.setItem(GOOGLE_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function signOutGoogleDrive(): void {
+  const existing = getStoredGoogleSession();
+  saveGoogleSession(null);
+  const g = (window as any).google;
+  if (existing?.accessToken && g?.accounts?.oauth2?.revoke) {
+    try {
+      g.accounts.oauth2.revoke(existing.accessToken);
+    } catch {
+      // Ignore revoke errors
+    }
+  }
+}
+
+function loadGoogleIdentityScript(): Promise<void> {
+  if ((window as any).google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisLoadPromise = null;
+      reject(new Error('Failed to load Google Identity Services script.'));
+    };
+    document.head.appendChild(script);
+  });
+  return gisLoadPromise;
+}
+
+export async function connectGoogleDrive(
+  interactive = true
+): Promise<GoogleSession> {
+  const clientId = getGoogleClientId();
+  if (!clientId) {
+    throw new Error('Google OAuth Client ID is not configured.');
+  }
+
+  await loadGoogleIdentityScript();
+  const google = (window as any).google;
+  if (!google?.accounts?.oauth2) {
+    throw new Error('Google Identity Services unavailable.');
+  }
+
+  const tokenResp = await new Promise<{ access_token: string; expires_in: number }>(
+    (resolve, reject) => {
+      const client = google.accounts.oauth2.initTokenClient({
+        client_id: clientId,
+        scope: DRIVE_SCOPES,
+        callback: (resp: any) => {
+          if (resp.error) {
+            reject(new Error(resp.error_description || resp.error));
+            return;
+          }
+          resolve(resp);
+        },
+        error_callback: (err: any) => {
+          reject(new Error(err?.message || 'Google sign-in popup was closed or blocked.'));
+        },
+      });
+      client.requestAccessToken({ prompt: interactive ? 'consent' : '' });
+    }
+  );
+
+  const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${tokenResp.access_token}` },
+  });
+  if (!userRes.ok) {
+    throw new Error('Unable to read Google profile email.');
+  }
+  const profile = (await userRes.json()) as { email?: string; name?: string };
+
+  const session: GoogleSession = {
+    accessToken: tokenResp.access_token,
+    email: profile.email ?? 'Google Account',
+    name: profile.name ?? profile.email ?? 'Diary Owner',
+    expiresAt: Date.now() + (tokenResp.expires_in || 3600) * 1000,
+  };
+  saveGoogleSession(session);
+  return session;
+}
+
+async function driveFetch(
+  url: string,
+  accessToken: string,
+  init: RequestInit = {}
+): Promise<Response> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(init.headers ?? {}),
+    },
+  });
+  if (res.status === 401) {
+    saveGoogleSession(null);
+    throw new Error('Google Drive session expired. Please reconnect.');
+  }
+  return res;
+}
+
+async function readGoogleError(res: Response, fallback: string): Promise<string> {
+  try {
+    const json = (await res.json()) as { error?: { message?: string } };
+    if (json?.error?.message) return `${fallback}: ${json.error.message}`;
+  } catch {
+    // Ignore non-JSON error bodies
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+async function findFileInDrive(
+  accessToken: string,
+  name: string,
+  parentId?: string,
+  mimeType?: string
+): Promise<DriveFileMeta | null> {
+  const clauses = [
+    `name = '${name.replace(/'/g, "\\'")}'`,
+    'trashed = false',
+  ];
+  if (parentId) clauses.push(`'${parentId}' in parents`);
+  if (mimeType) clauses.push(`mimeType = '${mimeType}'`);
+
+  const q = encodeURIComponent(clauses.join(' and '));
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)&spaces=drive`,
+    accessToken
+  );
+  if (!res.ok) throw new Error(await readGoogleError(res, 'Failed to query Google Drive'));
+  const data = (await res.json()) as { files?: DriveFileMeta[] };
+  return data.files && data.files.length > 0 ? data.files[0] : null;
+}
+
+async function createDriveFolder(
+  accessToken: string,
+  name: string,
+  parentId?: string
+): Promise<DriveFileMeta> {
+  const metadata: Record<string, unknown> = {
+    name,
+    mimeType: 'application/vnd.google-apps.folder',
+  };
+  if (parentId) metadata.parents = [parentId];
+
+  const res = await driveFetch('https://www.googleapis.com/drive/v3/files', accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(metadata),
+  });
+  if (!res.ok) {
+    throw new Error(await readGoogleError(res, `Failed to create "${name}" folder in Google Drive`));
+  }
+  return (await res.json()) as DriveFileMeta;
+}
+
+interface DiaryFolderIds {
+  diaryFolderId: string;
+  voiceFolderId: string;
+  photosFolderId: string;
+  readableFolderId: string;
+}
+
+let cachedFolders: { token: string; ids: DiaryFolderIds } | null = null;
+
+async function ensureSubfolder(
+  accessToken: string,
+  name: string,
+  parentId: string
+): Promise<string> {
+  const existing = await findFileInDrive(
+    accessToken,
+    name,
+    parentId,
+    'application/vnd.google-apps.folder'
+  );
+  if (existing) return existing.id;
+  const created = await createDriveFolder(accessToken, name, parentId);
+  return created.id;
+}
+
+async function ensureDiaryFolders(accessToken: string): Promise<DiaryFolderIds> {
+  if (cachedFolders && cachedFolders.token === accessToken) {
+    return cachedFolders.ids;
+  }
+
+  let rootFolder = await findFileInDrive(
+    accessToken,
+    DRIVE_FOLDER_NAME,
+    'root',
+    'application/vnd.google-apps.folder'
+  );
+  if (!rootFolder) {
+    rootFolder = await createDriveFolder(accessToken, DRIVE_FOLDER_NAME);
+  }
+
+  const [voiceFolderId, photosFolderId, readableFolderId] = await Promise.all([
+    ensureSubfolder(accessToken, DRIVE_VOICE_FOLDER, rootFolder.id),
+    ensureSubfolder(accessToken, DRIVE_PHOTOS_FOLDER, rootFolder.id),
+    ensureSubfolder(accessToken, DRIVE_READABLE_FOLDER, rootFolder.id),
+  ]);
+
+  const ids: DiaryFolderIds = {
+    diaryFolderId: rootFolder.id,
+    voiceFolderId,
+    photosFolderId,
+    readableFolderId,
+  };
+  cachedFolders = { token: accessToken, ids };
+  return ids;
+}
+
+async function uploadMultipartFile(
+  accessToken: string,
+  opts: {
+    existingFileId?: string;
+    name: string;
+    parentId?: string;
+    mimeType: string;
+    body: Blob | string;
+  }
+): Promise<DriveFileMeta> {
+  const boundary = 'vellum_quill_boundary_' + Math.random().toString(36).slice(2);
+  const metadata: Record<string, unknown> = {
+    name: opts.name,
+    mimeType: opts.mimeType,
+  };
+  if (!opts.existingFileId && opts.parentId) {
+    metadata.parents = [opts.parentId];
+  }
+
+  const contentBlob =
+    typeof opts.body === 'string'
+      ? new Blob([opts.body], { type: opts.mimeType })
+      : opts.body;
+
+  const multipartBody = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(
+      metadata
+    )}\r\n--${boundary}\r\nContent-Type: ${opts.mimeType}\r\n\r\n`,
+    contentBlob,
+    `\r\n--${boundary}--`,
+  ]);
+
+  const url = opts.existingFileId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${opts.existingFileId}?uploadType=multipart`
+    : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+
+  const res = await driveFetch(url, accessToken, {
+    method: opts.existingFileId ? 'PATCH' : 'POST',
+    headers: {
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+    },
+    body: multipartBody,
+  });
+
+  if (!res.ok) {
+    throw new Error(await readGoogleError(res, `Failed to upload ${opts.name} to Google Drive`));
+  }
+  return (await res.json()) as DriveFileMeta;
+}
+
+function isPristineOrEmptyPage(p: DiaryPageData): boolean {
+  const plain = extractPlainText(p.contentJson).trim();
+  const textBlankOrStarter =
+    plain.length === 0 ||
+    plain.startsWith('Begin writing here. As your thoughts fill this page');
+  return (
+    textBlankOrStarter &&
+    p.handwritingStrokes.length === 0 &&
+    (p.images?.length ?? 0) === 0 &&
+    (p.stickyNotes?.length ?? 0) === 0
+  );
+}
+
+/**
+ * Pure merge helper for local vs remote Drive book payloads.
+ */
+export function mergeBookPayloads(
+  local: {
+    meta: DiaryMetadata;
+    entries: DiaryEntry[];
+    pages: DiaryPageData[];
+    voiceNotes: VoiceNoteMeta[];
+  },
+  remote: DriveBookPayload | null
+): {
+  meta: DiaryMetadata;
+  entries: DiaryEntry[];
+  pages: DiaryPageData[];
+  voiceNotes: VoiceNoteMeta[];
+} {
+  if (!remote) return local;
+
+  const localPristine =
+    local.pages.every((p) => isPristineOrEmptyPage(p)) && local.voiceNotes.length === 0;
+
+  const remoteNewerMeta =
+    new Date(remote.meta.updatedAt) > new Date(local.meta.updatedAt) || localPristine;
+
+  const mergedMeta: DiaryMetadata = remoteNewerMeta
+    ? { ...local.meta, ...remote.meta }
+    : { ...remote.meta, ...local.meta };
+
+  const entryMap = new Map<string, DiaryEntry>();
+  for (const e of local.entries) entryMap.set(e.id, e);
+  for (const re of remote.entries) {
+    const existing = entryMap.get(re.id);
+    if (!existing || new Date(re.updatedAt) > new Date(existing.updatedAt)) {
+      entryMap.set(re.id, re);
+    }
+  }
+
+  const pageByNum = new Map<number, DiaryPageData>();
+  for (const p of local.pages) pageByNum.set(p.pageNumber, p);
+  for (const rp of remote.pages) {
+    const existing = pageByNum.get(rp.pageNumber);
+    const existingEmpty = existing ? isPristineOrEmptyPage(existing) : true;
+    const remoteHasContent = !isPristineOrEmptyPage(rp);
+
+    const existingImages = new Map(
+      (existing?.images ?? []).map((img) => [img.id, img])
+    );
+    const mergedRemoteImages = (rp.images ?? []).map((img) => {
+      const localMatch = existingImages.get(img.id);
+      return {
+        ...img,
+        dataUrl: img.dataUrl || localMatch?.dataUrl || '',
+        driveFileId: img.driveFileId ?? localMatch?.driveFileId,
+      };
+    });
+
+    if (
+      !existing ||
+      new Date(rp.updatedAt) > new Date(existing.updatedAt) ||
+      (existingEmpty && remoteHasContent)
+    ) {
+      pageByNum.set(rp.pageNumber, {
+        ...rp,
+        images: mergedRemoteImages,
+        stickyNotes: rp.stickyNotes ?? [],
+        readableDriveFileId: rp.readableDriveFileId ?? existing?.readableDriveFileId,
+      });
+    } else if (existing) {
+      // Preserve driveFileIds discovered from remote even when local edit is newer
+      const remoteImagesById = new Map((rp.images ?? []).map((i) => [i.id, i]));
+      pageByNum.set(rp.pageNumber, {
+        ...existing,
+        readableDriveFileId: existing.readableDriveFileId ?? rp.readableDriveFileId,
+        images: (existing.images ?? []).map((img) => ({
+          ...img,
+          driveFileId: img.driveFileId ?? remoteImagesById.get(img.id)?.driveFileId,
+        })),
+      });
+    }
+  }
+
+  const voiceMap = new Map<string, VoiceNoteMeta>();
+  for (const v of local.voiceNotes) voiceMap.set(v.id, v);
+  for (const rv of remote.voiceNotes) {
+    const existing = voiceMap.get(rv.id);
+    voiceMap.set(rv.id, existing ? { ...rv, ...existing, driveFileId: rv.driveFileId ?? existing.driveFileId } : rv);
+  }
+
+  return {
+    meta: mergedMeta,
+    entries: Array.from(entryMap.values()),
+    pages: Array.from(pageByNum.values()).sort((a, b) => a.pageNumber - b.pageNumber),
+    voiceNotes: Array.from(voiceMap.values()),
+  };
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [header, b64] = dataUrl.split(',');
+  const mimeMatch = header?.match(/data:([^;]+)/);
+  const mime = mimeMatch?.[1] || 'image/jpeg';
+  const bin = atob(b64 || '');
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+export function buildReadablePageText(page: DiaryPageData): string {
+  const timeStr = page.writtenAt ? ` · ${formatWritingTime(page.writtenAt)}` : '';
+  const headerLine = page.heading
+    ? `Page ${page.pageNumber} — ${page.heading}${timeStr}`
+    : `Page ${page.pageNumber} (${page.entryDate}${timeStr})`;
+  const lines: string[] = [headerLine, '='.repeat(headerLine.length), ''];
+
+  const body = extractPlainText(page.contentJson).trim();
+  if (body) {
+    lines.push(body, '');
+  }
+
+  const stickies = (page.stickyNotes ?? []).filter((s) => s.text.trim().length > 0);
+  if (stickies.length > 0) {
+    lines.push('--- Sticky Notes ---');
+    for (const s of stickies) {
+      lines.push(`• ${s.text.trim()}`);
+    }
+    lines.push('');
+  }
+
+  const imgs = page.images ?? [];
+  if (imgs.length > 0) {
+    lines.push('--- Attached Photos ---');
+    for (const img of imgs) {
+      lines.push(`• ${img.caption.trim() || `Photo (${img.id.slice(0, 8)}.jpg)`}`);
+    }
+    lines.push('');
+  }
+
+  if (page.handwritingStrokes.length > 0) {
+    lines.push(`[Contains ${page.handwritingStrokes.length} freehand ink stroke(s)]`, '');
+  }
+
+  return lines.join('\n');
+}
+
+function loadReadableStamps(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(READABLE_SYNC_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveReadableStamps(stamps: Record<string, string>): void {
+  try {
+    localStorage.setItem(READABLE_SYNC_CACHE_KEY, JSON.stringify(stamps));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function syncWithGoogleDrive(
+  local: {
+    meta: DiaryMetadata;
+    entries: DiaryEntry[];
+    pages: DiaryPageData[];
+    voiceNotes: VoiceNoteMeta[];
+  },
+  forceLocalOverwrite = false
+): Promise<{
+  meta: DiaryMetadata;
+  entries: DiaryEntry[];
+  pages: DiaryPageData[];
+  voiceNotes: VoiceNoteMeta[];
+  email: string;
+  folderId: string;
+}> {
+  const session = getStoredGoogleSession();
+  if (!session) {
+    throw new Error('Google Drive is not connected.');
+  }
+
+  const { diaryFolderId, voiceFolderId, photosFolderId, readableFolderId } =
+    await ensureDiaryFolders(session.accessToken);
+  const existingFile = await findFileInDrive(
+    session.accessToken,
+    DRIVE_BOOK_FILENAME,
+    diaryFolderId
+  );
+
+  let remotePayload: DriveBookPayload | null = null;
+  if (existingFile && !forceLocalOverwrite) {
+    const dl = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files/${existingFile.id}?alt=media`,
+      session.accessToken
+    );
+    if (dl.ok) {
+      remotePayload = (await dl.json()) as DriveBookPayload;
+    }
+  }
+
+  const merged = mergeBookPayloads(local, remotePayload);
+
+  // 1. Upload any newly added photos to Drive /Photos/ so diary-book.json stays tiny
+  for (const page of merged.pages) {
+    if (!page.images || page.images.length === 0) continue;
+    for (const img of page.images) {
+      if (!img.driveFileId && img.dataUrl.startsWith('data:')) {
+        const blob = dataUrlToBlob(img.dataUrl);
+        const uploaded = await uploadMultipartFile(session.accessToken, {
+          name: `${img.id}.jpg`,
+          parentId: photosFolderId,
+          mimeType: blob.type || 'image/jpeg',
+          body: blob,
+        });
+        img.driveFileId = uploaded.id;
+      }
+    }
+  }
+
+  // 2. Upload any local voice notes missing from Google Drive
+  for (const vn of merged.voiceNotes) {
+    if (!vn.driveFileId) {
+      const blob = await getLocalVoiceBlob(vn.id);
+      if (blob) {
+        const uploaded = await uploadMultipartFile(session.accessToken, {
+          name: `${vn.id}.webm`,
+          parentId: voiceFolderId,
+          mimeType: vn.mimeType || 'audio/webm',
+          body: blob,
+        });
+        vn.driveFileId = uploaded.id;
+      }
+    }
+  }
+
+  // 3. Mirror only modified non-empty pages as readable .txt files in /Readable Pages/
+  const stamps = loadReadableStamps();
+  for (const page of merged.pages) {
+    if (isPristineOrEmptyPage(page)) continue;
+    const stampKey = `${page.id}:${page.pageNumber}`;
+    if (!forceLocalOverwrite && stamps[stampKey] === page.updatedAt && page.readableDriveFileId) {
+      continue;
+    }
+    const padNum = String(page.pageNumber).padStart(3, '0');
+    const filename = `Page-${padNum} (${page.entryDate}).txt`;
+    const readableText = buildReadablePageText(page);
+    const uploadedReadable = await uploadMultipartFile(session.accessToken, {
+      existingFileId: page.readableDriveFileId,
+      name: filename,
+      parentId: readableFolderId,
+      mimeType: 'text/plain',
+      body: readableText,
+    });
+    page.readableDriveFileId = uploadedReadable.id;
+    stamps[stampKey] = page.updatedAt;
+  }
+  saveReadableStamps(stamps);
+
+  // 4. Strip heavy base64 dataUrls from diary-book.json whenever photo exists in Drive /Photos/
+  const slimPagesForDrive: DiaryPageData[] = merged.pages.map((p) => ({
+    ...p,
+    images: (p.images ?? []).map((img) => ({
+      ...img,
+      dataUrl: img.driveFileId ? '' : img.dataUrl,
+    })),
+  }));
+
+  const payload: DriveBookPayload = {
+    schemaVersion: 1,
+    meta: merged.meta,
+    entries: merged.entries,
+    pages: slimPagesForDrive,
+    voiceNotes: merged.voiceNotes,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await uploadMultipartFile(session.accessToken, {
+    existingFileId: existingFile?.id,
+    name: DRIVE_BOOK_FILENAME,
+    parentId: diaryFolderId,
+    mimeType: 'application/json',
+    body: JSON.stringify(payload),
+  });
+
+  return {
+    ...merged,
+    email: session.email,
+    folderId: diaryFolderId,
+  };
+}
+
+export async function downloadDriveImageAsDataUrl(driveFileId: string): Promise<string | null> {
+  const session = getStoredGoogleSession();
+  if (!session) return null;
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
+    session.accessToken
+  );
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function downloadVoiceFromGoogleDrive(driveFileId: string): Promise<Blob | null> {
+  const session = getStoredGoogleSession();
+  if (!session) return null;
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
+    session.accessToken
+  );
+  if (!res.ok) return null;
+  return res.blob();
+}
+
+export async function deleteDriveFile(driveFileId: string): Promise<void> {
+  const session = getStoredGoogleSession();
+  if (!session) return;
+  await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}`, session.accessToken, {
+    method: 'DELETE',
+  });
+}
+
+export async function burnBookInGoogleDrive(
+  pages: DiaryPageData[],
+  voiceNotes: VoiceNoteMeta[]
+): Promise<void> {
+  const session = getStoredGoogleSession();
+  if (!session) return;
+  const { diaryFolderId } = await ensureDiaryFolders(session.accessToken);
+  const existingFile = await findFileInDrive(
+    session.accessToken,
+    DRIVE_BOOK_FILENAME,
+    diaryFolderId
+  );
+  if (existingFile) {
+    await deleteDriveFile(existingFile.id);
+  }
+  for (const p of pages) {
+    if (p.readableDriveFileId) {
+      await deleteDriveFile(p.readableDriveFileId);
+    }
+    for (const img of p.images ?? []) {
+      if (img.driveFileId) {
+        await deleteDriveFile(img.driveFileId);
+      }
+    }
+  }
+  for (const vn of voiceNotes) {
+    if (vn.driveFileId) {
+      await deleteDriveFile(vn.driveFileId);
+    }
+  }
+  saveReadableStamps({});
+}

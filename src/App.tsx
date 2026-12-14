@@ -1,0 +1,1181 @@
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { JSONContent } from '@tiptap/react';
+import type { BurnTarget } from './components/BurnOverlay';
+import { ClosedDiaryCover } from './components/ClosedDiaryCover';
+import type { PhysicalBookHandle } from './components/PhysicalBook';
+import { useVoiceDictation } from './hooks/useVoiceDictation';
+
+const BurnConfirmModal = lazy(() =>
+  import('./components/BurnConfirmModal').then((m) => ({ default: m.BurnConfirmModal }))
+);
+const CloudSyncModal = lazy(() =>
+  import('./components/CloudSyncModal').then((m) => ({ default: m.CloudSyncModal }))
+);
+const DeskTray = lazy(() =>
+  import('./components/DeskTray').then((m) => ({ default: m.DeskTray }))
+);
+const PhysicalBook = lazy(() =>
+  import('./components/PhysicalBook').then((m) => ({ default: m.PhysicalBook }))
+);
+const SearchDrawer = lazy(() =>
+  import('./components/SearchDrawer').then((m) => ({ default: m.SearchDrawer }))
+);
+import { formatDiaryDate, generateUuid, getTodayIsoDate } from './lib/dateUtils';
+import {
+  isDocEmpty,
+  prependBlocksToDoc,
+  type SplitResult,
+} from './lib/pagination';
+import {
+  burnBookInGoogleDrive,
+  deleteDriveFile,
+  getStoredGoogleSession,
+  syncWithGoogleDrive,
+  type DriveBookPayload,
+} from './lib/googleDrive';
+import {
+  burnBookInCloud,
+  burnPageInCloud,
+  clearEntireLocalDiary,
+  createBlankPage,
+  createEmptyDoc,
+  deleteLocalPage,
+  deleteLocalVoiceNote,
+  fetchVoiceNoteBlob,
+  loadLocalBookState,
+  persistMergedBookLocally,
+  saveLocalEntry,
+  saveLocalMeta,
+  saveLocalPage,
+  syncWithSupabase,
+} from './lib/storage';
+import { getSupabaseClient } from './lib/supabase';
+import type {
+  DiaryEntry,
+  DiaryMetadata,
+  DiaryPageData,
+  HandwritingStroke,
+  InkColor,
+  PageImageItem,
+  PageStickyNote,
+  ScriptMode,
+  SyncStatus,
+  VoiceNoteMeta,
+  WritingMode,
+} from './types/diary';
+
+function computeBookScale(): number {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const availW = Math.max(320, vw - 40);
+  const availH = Math.max(320, vh - 146);
+  const s = Math.min(availW / 1116, availH / 748);
+  return Math.max(0.28, Math.min(1.12, Number(s.toFixed(3))));
+}
+
+export function App() {
+  const [loaded, setLoaded] = useState(false);
+  const [isBookOpen, setIsBookOpen] = useState(false);
+  const [meta, setMeta] = useState<DiaryMetadata | null>(null);
+  const [entries, setEntries] = useState<DiaryEntry[]>([]);
+  const [pages, setPages] = useState<DiaryPageData[]>([]);
+  const [voiceNotes, setVoiceNotes] = useState<VoiceNoteMeta[]>([]);
+
+  const [currentSpreadIndex, setCurrentSpreadIndex] = useState(0);
+  const [activePageNumber, setActivePageNumber] = useState(1);
+  const [writingMode, setWritingMode] = useState<WritingMode>('type');
+  const [nibSize, setNibSize] = useState(3.2);
+  const [isDippingInk, setIsDippingInk] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('local-only');
+  const [driveFolderId, setDriveFolderId] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [googleEmail, setGoogleEmail] = useState<string | null>(
+    () => getStoredGoogleSession()?.email ?? null
+  );
+  const [bookScale, setBookScale] = useState(computeBookScale);
+
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const [burnModalOpen, setBurnModalOpen] = useState(false);
+  const [pendingBurn, setPendingBurn] = useState<{
+    target: BurnTarget;
+    pageNumber?: number;
+  } | null>(null);
+
+  // Legacy voice note playback state
+  const [playingNoteId, setPlayingNoteId] = useState<string | null>(null);
+
+  const bookRef = useRef<PhysicalBookHandle | null>(null);
+  const pagesRef = useRef<DiaryPageData[]>([]);
+  const metaRef = useRef<DiaryMetadata | null>(null);
+  const entriesRef = useRef<DiaryEntry[]>([]);
+  const voiceNotesRef = useRef<VoiceNoteMeta[]>([]);
+  const activePageRef = useRef<number>(activePageNumber);
+
+  useEffect(() => {
+    pagesRef.current = pages;
+    metaRef.current = meta;
+    entriesRef.current = entries;
+    voiceNotesRef.current = voiceNotes;
+    activePageRef.current = activePageNumber;
+  }, [pages, meta, entries, voiceNotes, activePageNumber]);
+
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const syncDebounceRef = useRef<number | null>(null);
+
+  // Responsive viewport scaling while preserving fixed logical page size
+  useEffect(() => {
+    const onResize = () => setBookScale(computeBookScale());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const runCloudSync = useCallback(async (forceDriveOverwrite = false, throwOnError = false) => {
+    if (!metaRef.current) return;
+
+    const driveSession = getStoredGoogleSession();
+    const supabase = getSupabaseClient();
+    const supaSession = supabase ? (await supabase.auth.getSession()).data.session : null;
+
+    if (!driveSession && !supaSession) {
+      setSyncStatus('local-only');
+      return;
+    }
+
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      let currentSnapshot = {
+        meta: metaRef.current,
+        entries: entriesRef.current,
+        pages: pagesRef.current,
+        voiceNotes: voiceNotesRef.current,
+      };
+      let anySynced = false;
+
+      if (driveSession) {
+        const driveMerged = await syncWithGoogleDrive(currentSnapshot, forceDriveOverwrite);
+        await persistMergedBookLocally(driveMerged);
+        currentSnapshot = {
+          meta: driveMerged.meta,
+          entries: driveMerged.entries,
+          pages: driveMerged.pages,
+          voiceNotes: driveMerged.voiceNotes,
+        };
+        setGoogleEmail(driveMerged.email);
+        setDriveFolderId(driveMerged.folderId);
+        anySynced = true;
+      }
+
+      if (supaSession) {
+        const supaMerged = await syncWithSupabase(currentSnapshot);
+        if (supaMerged.synced) {
+          currentSnapshot = {
+            meta: supaMerged.meta,
+            entries: supaMerged.entries,
+            pages: supaMerged.pages,
+            voiceNotes: supaMerged.voiceNotes,
+          };
+          anySynced = true;
+        }
+      }
+
+      if (anySynced) {
+        setMeta(currentSnapshot.meta);
+        setEntries(currentSnapshot.entries);
+        setPages(currentSnapshot.pages);
+        setVoiceNotes(currentSnapshot.voiceNotes);
+        setSyncStatus('synced');
+      } else {
+        setSyncStatus('local-only');
+      }
+    } catch (err: any) {
+      const msg = err?.message ?? 'Sync failed.';
+      setSyncError(msg);
+      setSyncStatus(navigator.onLine ? 'error' : 'offline');
+      if (throwOnError) throw err;
+    }
+  }, []);
+
+  const scheduleCloudSync = useCallback(() => {
+    if (syncDebounceRef.current) {
+      window.clearTimeout(syncDebounceRef.current);
+    }
+    syncDebounceRef.current = window.setTimeout(() => {
+      runCloudSync();
+    }, 1800);
+  }, [runCloudSync]);
+
+  // Initial load from IndexedDB + optional Supabase restore
+  useEffect(() => {
+    let active = true;
+    loadLocalBookState().then(async (initial) => {
+      if (!active) return;
+      setMeta(initial.meta);
+      setEntries(initial.entries);
+      setPages(initial.pages);
+      setVoiceNotes(initial.voiceNotes);
+
+      const savedPage = Math.max(1, Math.min(initial.meta.lastPageNumber, initial.pages.length));
+      const spreadIdx = savedPage % 2 === 1 ? savedPage - 1 : savedPage - 2;
+      setCurrentSpreadIndex(Math.max(0, spreadIdx));
+      setActivePageNumber(savedPage);
+      setLoaded(true);
+
+      // Sync with Google Drive or Supabase if a session is already active
+      const driveSession = getStoredGoogleSession();
+      const supabase = getSupabaseClient();
+      const supaSession = supabase ? (await supabase.auth.getSession()).data.session : null;
+
+      if ((driveSession || supaSession) && active) {
+        setSyncStatus('syncing');
+        try {
+          let currentSnapshot = {
+            meta: initial.meta,
+            entries: initial.entries,
+            pages: initial.pages,
+            voiceNotes: initial.voiceNotes,
+          };
+          let didSync = false;
+
+          if (driveSession) {
+            const driveMerged = await syncWithGoogleDrive(currentSnapshot);
+            await persistMergedBookLocally(driveMerged);
+            currentSnapshot = {
+              meta: driveMerged.meta,
+              entries: driveMerged.entries,
+              pages: driveMerged.pages,
+              voiceNotes: driveMerged.voiceNotes,
+            };
+            if (active) {
+              setGoogleEmail(driveMerged.email);
+              setDriveFolderId(driveMerged.folderId);
+            }
+            didSync = true;
+          }
+
+          if (supaSession) {
+            const supaMerged = await syncWithSupabase(currentSnapshot);
+            if (supaMerged.synced) {
+              currentSnapshot = {
+                meta: supaMerged.meta,
+                entries: supaMerged.entries,
+                pages: supaMerged.pages,
+                voiceNotes: supaMerged.voiceNotes,
+              };
+              didSync = true;
+            }
+          }
+
+          if (active && didSync) {
+            setMeta(currentSnapshot.meta);
+            setEntries(currentSnapshot.entries);
+            setPages(currentSnapshot.pages);
+            setVoiceNotes(currentSnapshot.voiceNotes);
+            setSyncStatus('synced');
+            const targetPage = Math.max(
+              1,
+              Math.min(currentSnapshot.meta.lastPageNumber, currentSnapshot.pages.length)
+            );
+            const nextSpread = targetPage % 2 === 1 ? targetPage - 1 : targetPage - 2;
+            setCurrentSpreadIndex(Math.max(0, nextSpread));
+            setActivePageNumber(targetPage);
+            window.setTimeout(() => {
+              bookRef.current?.goToPage(targetPage, false);
+            }, 80);
+          }
+        } catch {
+          if (active) setSyncStatus('error');
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const updateMeta = useCallback(
+    (updater: (prev: DiaryMetadata) => DiaryMetadata) => {
+      setMeta((prev) => {
+        if (!prev) return prev;
+        const next = { ...updater(prev), updatedAt: new Date().toISOString() };
+        saveLocalMeta(next);
+        scheduleCloudSync();
+        return next;
+      });
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleSpreadChange = useCallback(
+    (leftPageIndex: number) => {
+      setCurrentSpreadIndex(leftPageIndex);
+      const newLeftPageNum = leftPageIndex + 1;
+      setActivePageNumber((prev) =>
+        prev === newLeftPageNum || prev === newLeftPageNum + 1 ? prev : newLeftPageNum
+      );
+      updateMeta((m) => ({ ...m, lastPageNumber: newLeftPageNum }));
+    },
+    [updateMeta]
+  );
+
+  const handleFocusPage = useCallback(
+    (pageNumber: number) => {
+      setActivePageNumber(pageNumber);
+      updateMeta((m) => ({ ...m, lastPageNumber: pageNumber }));
+    },
+    [updateMeta]
+  );
+
+  const handleChangeContent = useCallback(
+    (pageNumber: number, contentJson: JSONContent) => {
+      const now = new Date().toISOString();
+      setPages((prev) =>
+        prev.map((p) => {
+          if (p.pageNumber !== pageNumber) return p;
+          const updated = { ...p, contentJson, writtenAt: now, updatedAt: now };
+          saveLocalPage(updated);
+          return updated;
+        })
+      );
+      updateMeta((m) =>
+        m.stoppedAtPage === pageNumber ? m : { ...m, stoppedAtPage: pageNumber }
+      );
+      scheduleCloudSync();
+    },
+    [scheduleCloudSync, updateMeta]
+  );
+
+  const handleOverflow = useCallback(
+    (pageNumber: number, split: SplitResult) => {
+      const current = [...pagesRef.current];
+      const idx = current.findIndex((p) => p.pageNumber === pageNumber);
+      if (idx === -1 || !metaRef.current) return;
+
+      const now = new Date().toISOString();
+      const sourcePage = current[idx];
+      const updatedSource: DiaryPageData = {
+        ...sourcePage,
+        contentJson: split.fittingDoc,
+        updatedAt: now,
+      };
+      current[idx] = updatedSource;
+      saveLocalPage(updatedSource);
+
+      // Ensure a next page exists (create an even two-page spread if overflowing off the end)
+      if (idx + 1 >= current.length) {
+        const nextLeft = createBlankPage(
+          metaRef.current.id,
+          sourcePage.pageNumber + 1,
+          sourcePage.entryId,
+          sourcePage.entryDate,
+          metaRef.current.activeInkColor
+        );
+        const nextRight = createBlankPage(
+          metaRef.current.id,
+          sourcePage.pageNumber + 2,
+          sourcePage.entryId,
+          sourcePage.entryDate,
+          metaRef.current.activeInkColor
+        );
+        current.push(nextLeft, nextRight);
+        saveLocalPage(nextRight);
+      }
+
+      const targetNext = current[idx + 1];
+      const nextContent = prependBlocksToDoc(targetNext.contentJson, split.overflowBlocks);
+      const updatedNext: DiaryPageData = {
+        ...targetNext,
+        entryId: targetNext.entryId ?? sourcePage.entryId,
+        entryDate: targetNext.entryDate || sourcePage.entryDate,
+        contentJson: nextContent,
+        updatedAt: now,
+      };
+      current[idx + 1] = updatedNext;
+      saveLocalPage(updatedNext);
+
+      pagesRef.current = current;
+      setPages(current);
+      scheduleCloudSync();
+
+      // Sync TipTap editor on the target next page & move cursor if user was typing at the end
+      window.setTimeout(() => {
+        bookRef.current?.syncPageEditor(updatedNext.pageNumber, nextContent);
+        if (split.movedCursorToOverflow) {
+          setActivePageNumber(updatedNext.pageNumber);
+          bookRef.current?.focusPage(
+            updatedNext.pageNumber,
+            split.overflowBlockIndex,
+            split.overflowInlineOffset
+          );
+        }
+      }, 20);
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleBackspaceAtStart = useCallback((pageNumber: number) => {
+    if (pageNumber <= 1) return;
+    const targetPage = pageNumber - 1;
+    setActivePageNumber(targetPage);
+    bookRef.current?.focusPageEnd(targetPage);
+  }, []);
+
+  const handleChangeStrokes = useCallback(
+    (pageNumber: number, handwritingStrokes: HandwritingStroke[]) => {
+      const now = new Date().toISOString();
+      setPages((prev) =>
+        prev.map((p) => {
+          if (p.pageNumber !== pageNumber) return p;
+          const updated = { ...p, handwritingStrokes, writtenAt: now, updatedAt: now };
+          saveLocalPage(updated);
+          return updated;
+        })
+      );
+      updateMeta((m) =>
+        m.stoppedAtPage === pageNumber ? m : { ...m, stoppedAtPage: pageNumber }
+      );
+      scheduleCloudSync();
+    },
+    [scheduleCloudSync, updateMeta]
+  );
+
+  const handleChangeImages = useCallback(
+    (pageNumber: number, images: PageImageItem[]) => {
+      const now = new Date().toISOString();
+      setPages((prev) =>
+        prev.map((p) => {
+          if (p.pageNumber !== pageNumber) return p;
+          const updated = { ...p, images, updatedAt: now };
+          saveLocalPage(updated);
+          return updated;
+        })
+      );
+      scheduleCloudSync();
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleChangeStickyNotes = useCallback(
+    (pageNumber: number, stickyNotes: PageStickyNote[]) => {
+      const now = new Date().toISOString();
+      setPages((prev) =>
+        prev.map((p) => {
+          if (p.pageNumber !== pageNumber) return p;
+          const updated = { ...p, stickyNotes, writtenAt: now, updatedAt: now };
+          saveLocalPage(updated);
+          return updated;
+        })
+      );
+      scheduleCloudSync();
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleUploadImage = useCallback(
+    (dataUrl: string) => {
+      const targetPageNum = activePageNumber;
+      const now = new Date().toISOString();
+      setPages((prev) =>
+        prev.map((p) => {
+          if (p.pageNumber !== targetPageNum) return p;
+          const existing = p.images ?? [];
+          const offset = (existing.length % 4) * 26;
+          const nextImg: PageImageItem = {
+            id: generateUuid(),
+            dataUrl,
+            caption: '',
+            x: 214 - offset,
+            y: 34 + offset,
+            width: 158,
+            rotation: existing.length % 2 === 0 ? -2.2 : 2.1,
+            createdAt: now,
+          };
+          const updated = {
+            ...p,
+            images: [...existing, nextImg],
+            writtenAt: now,
+            updatedAt: now,
+          };
+          saveLocalPage(updated);
+          return updated;
+        })
+      );
+      updateMeta((m) => ({ ...m, stoppedAtPage: targetPageNum }));
+      scheduleCloudSync();
+    },
+    [activePageNumber, scheduleCloudSync, updateMeta]
+  );
+
+  const handleAddStickyNote = useCallback(() => {
+    const targetPageNum = activePageNumber;
+    const now = new Date().toISOString();
+    setPages((prev) =>
+      prev.map((p) => {
+        if (p.pageNumber !== targetPageNum) return p;
+        const existing = p.stickyNotes ?? [];
+        const offset = (existing.length % 4) * 24;
+        const tints: PageStickyNote['tint'][] = ['parchment', 'sage', 'blush'];
+        const nextSticky: PageStickyNote = {
+          id: generateUuid(),
+          text: '',
+          tint: tints[existing.length % tints.length],
+          x: 210 - offset,
+          y: 260 - offset,
+          rotation: existing.length % 2 === 0 ? 1.8 : -2.0,
+          updatedAt: now,
+        };
+        const updated = { ...p, stickyNotes: [...existing, nextSticky], updatedAt: now };
+        saveLocalPage(updated);
+        return updated;
+      })
+    );
+    updateMeta((m) => ({ ...m, stoppedAtPage: targetPageNum }));
+    scheduleCloudSync();
+  }, [activePageNumber, scheduleCloudSync, updateMeta]);
+
+  const handleSetStoppedRibbon = useCallback(
+    (pageNumber: number) => {
+      updateMeta((m) => ({ ...m, stoppedAtPage: pageNumber }));
+    },
+    [updateMeta]
+  );
+
+  const handleToggleScriptMode = useCallback(() => {
+    updateMeta((m) => ({
+      ...m,
+      scriptMode: (m.scriptMode ?? 'english') === 'english' ? 'telugu' : 'english',
+    }));
+  }, [updateMeta]);
+
+  const handleRequestBurnPage = useCallback(() => {
+    const targetSide: BurnTarget = activePageNumber % 2 === 1 ? 'left-page' : 'right-page';
+    setPendingBurn({ target: targetSide, pageNumber: activePageNumber });
+  }, [activePageNumber]);
+
+  const handleRequestBurnBook = useCallback(() => {
+    setPendingBurn({ target: 'book' });
+  }, []);
+
+  const handleBurnComplete = useCallback(async () => {
+    const burn = pendingBurn;
+    setPendingBurn(null);
+    if (!burn || !metaRef.current) return;
+
+    const currentMeta = metaRef.current;
+
+    if (burn.target === 'book') {
+      // Permanently forget & wipe entire diary locally and in cloud
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current = null;
+      }
+      setPlayingNoteId(null);
+      await burnBookInCloud(currentMeta.id, voiceNotesRef.current);
+      await burnBookInGoogleDrive(pagesRef.current, voiceNotesRef.current);
+      await clearEntireLocalDiary();
+
+      const today = getTodayIsoDate();
+      const now = new Date().toISOString();
+      const freshDiaryId = generateUuid();
+      const freshEntryId = generateUuid();
+
+      const freshMeta: DiaryMetadata = {
+        id: freshDiaryId,
+        title: 'Personal Journal',
+        lastPageNumber: 1,
+        stoppedAtPage: 1,
+        activeInkColor: currentMeta.activeInkColor,
+        scriptMode: currentMeta.scriptMode ?? 'english',
+        showQuill: currentMeta.showQuill,
+        updatedAt: now,
+      };
+      const freshEntry: DiaryEntry = {
+        id: freshEntryId,
+        diaryId: freshDiaryId,
+        entryDate: today,
+        title: formatDiaryDate(today),
+        createdAt: now,
+        updatedAt: now,
+      };
+      const freshPages: DiaryPageData[] = [
+        createBlankPage(
+          freshDiaryId,
+          1,
+          freshEntryId,
+          today,
+          currentMeta.activeInkColor,
+          formatDiaryDate(today)
+        ),
+        createBlankPage(freshDiaryId, 2, freshEntryId, today, currentMeta.activeInkColor),
+        createBlankPage(freshDiaryId, 3, null, today, currentMeta.activeInkColor),
+        createBlankPage(freshDiaryId, 4, null, today, currentMeta.activeInkColor),
+      ];
+
+      await saveLocalMeta(freshMeta);
+      await saveLocalEntry(freshEntry);
+      for (const p of freshPages) await saveLocalPage(p);
+
+      setMeta(freshMeta);
+      setEntries([freshEntry]);
+      setPages(freshPages);
+      setVoiceNotes([]);
+      setCurrentSpreadIndex(0);
+      setActivePageNumber(1);
+      window.setTimeout(() => {
+        bookRef.current?.goToPage(1, false);
+        bookRef.current?.syncPageEditor(1, createEmptyDoc());
+      }, 40);
+      return;
+    }
+
+    // Burn a single page and permanently forget its text/media
+    const targetNum = burn.pageNumber ?? activePageNumber;
+    const currentPages = [...pagesRef.current];
+    const targetIdx = currentPages.findIndex((p) => p.pageNumber === targetNum);
+    if (targetIdx === -1) return;
+
+    const doomedPage = currentPages[targetIdx];
+    if (doomedPage.readableDriveFileId) {
+      await deleteDriveFile(doomedPage.readableDriveFileId);
+    }
+    for (const img of doomedPage.images ?? []) {
+      if (img.driveFileId) {
+        await deleteDriveFile(img.driveFileId);
+      }
+    }
+    const attachedVoice = voiceNotesRef.current.filter((v) => v.pageId === doomedPage.id);
+    for (const vn of attachedVoice) {
+      if (vn.driveFileId) {
+        await deleteDriveFile(vn.driveFileId);
+      }
+      await deleteLocalVoiceNote(vn.id);
+    }
+    if (attachedVoice.length > 0) {
+      setVoiceNotes((prev) => prev.filter((v) => v.pageId !== doomedPage.id));
+    }
+
+    await deleteLocalPage(doomedPage.id);
+    await burnPageInCloud(doomedPage.id);
+
+    const now = new Date().toISOString();
+    let nextPages: DiaryPageData[];
+    if (currentPages.length <= 2) {
+      // Keep the two-page book open with a fresh blank sheet replacing the burned page
+      const replacement = createBlankPage(
+        currentMeta.id,
+        targetNum,
+        doomedPage.entryId,
+        doomedPage.entryDate,
+        currentMeta.activeInkColor,
+        targetNum === 1 ? formatDiaryDate(getTodayIsoDate()) : ''
+      );
+      nextPages = currentPages.map((p) => (p.pageNumber === targetNum ? replacement : p));
+      await saveLocalPage(replacement);
+    } else {
+      // Remove burned leaf and renumber remaining leaves deterministically
+      const remaining = currentPages.filter((p) => p.pageNumber !== targetNum);
+      nextPages = remaining.map((p, idx) => ({
+        ...p,
+        pageNumber: idx + 1,
+        updatedAt: now,
+      }));
+      if (nextPages.length % 2 !== 0) {
+        const last = nextPages[nextPages.length - 1];
+        nextPages.push(
+          createBlankPage(
+            currentMeta.id,
+            nextPages.length + 1,
+            last.entryId,
+            last.entryDate,
+            currentMeta.activeInkColor
+          )
+        );
+      }
+      for (const p of nextPages) {
+        await saveLocalPage(p);
+      }
+    }
+
+    const nextSafePage = Math.max(1, Math.min(targetNum, nextPages.length));
+    const nextStopped = Math.max(
+      1,
+      Math.min(currentMeta.stoppedAtPage ?? 1, nextPages.length)
+    );
+    pagesRef.current = nextPages;
+    setPages(nextPages);
+    setActivePageNumber(nextSafePage);
+    updateMeta((m) => ({
+      ...m,
+      lastPageNumber: nextSafePage,
+      stoppedAtPage: nextStopped,
+    }));
+
+    window.setTimeout(() => {
+      for (const p of nextPages) {
+        bookRef.current?.syncPageEditor(p.pageNumber, p.contentJson);
+      }
+      bookRef.current?.goToPage(nextSafePage, false);
+    }, 40);
+    // Force-overwrite Drive with the post-burn pages so the burned page stays forgotten
+    window.setTimeout(() => {
+      runCloudSync(true);
+    }, 80);
+  }, [activePageNumber, pendingBurn, runCloudSync, updateMeta]);
+
+  const handleGoogleConnected = useCallback(
+    async (emailAddr: string | null) => {
+      setGoogleEmail(emailAddr);
+      if (emailAddr) {
+        await runCloudSync(false, true);
+      } else {
+        setDriveFolderId(null);
+        setSyncError(null);
+        setSyncStatus('local-only');
+      }
+    },
+    [runCloudSync]
+  );
+
+  const handleExportBackup = useCallback(() => {
+    if (!metaRef.current) return;
+    const payload: DriveBookPayload = {
+      schemaVersion: 1,
+      meta: metaRef.current,
+      entries: entriesRef.current,
+      pages: pagesRef.current,
+      voiceNotes: voiceNotesRef.current,
+      updatedAt: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vellum-diary-${getTodayIsoDate()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, []);
+
+  const handleImportBackup = useCallback(
+    async (file: File) => {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as DriveBookPayload;
+      if (!parsed?.meta || !Array.isArray(parsed?.pages) || parsed.pages.length === 0) {
+        throw new Error('Selected file is not a valid Vellum & Quill diary backup.');
+      }
+      const normalizedPages = parsed.pages
+        .map((p) => ({
+          ...p,
+          images: p.images ?? [],
+          stickyNotes: p.stickyNotes ?? [],
+        }))
+        .sort((a, b) => a.pageNumber - b.pageNumber);
+
+      await persistMergedBookLocally({
+        meta: parsed.meta,
+        entries: parsed.entries ?? [],
+        pages: normalizedPages,
+        voiceNotes: parsed.voiceNotes ?? [],
+      });
+
+      setMeta(parsed.meta);
+      setEntries(parsed.entries ?? []);
+      setPages(normalizedPages);
+      setVoiceNotes(parsed.voiceNotes ?? []);
+      const targetPage = Math.max(1, Math.min(parsed.meta.lastPageNumber, normalizedPages.length));
+      setActivePageNumber(targetPage);
+      window.setTimeout(() => {
+        for (const p of normalizedPages) {
+          bookRef.current?.syncPageEditor(p.pageNumber, p.contentJson);
+        }
+        bookRef.current?.goToPage(targetPage, false);
+      }, 40);
+      scheduleCloudSync();
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleToggleBookmark = useCallback(
+    (pageNumber: number) => {
+      const now = new Date().toISOString();
+      setPages((prev) =>
+        prev.map((p) => {
+          if (p.pageNumber !== pageNumber) return p;
+          const updated = { ...p, bookmarked: !p.bookmarked, updatedAt: now };
+          saveLocalPage(updated);
+          return updated;
+        })
+      );
+      scheduleCloudSync();
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleSelectInk = useCallback(
+    (inkColor: InkColor) => {
+      setIsDippingInk(true);
+      window.setTimeout(() => setIsDippingInk(false), 480);
+      updateMeta((m) => ({ ...m, activeInkColor: inkColor }));
+    },
+    [updateMeta]
+  );
+
+  const handleJumpToToday = useCallback(() => {
+    const today = getTodayIsoDate();
+    const current = [...pagesRef.current];
+    const currentMeta = metaRef.current;
+    if (!currentMeta) return;
+
+    // 1. Check if today already has an existing non-empty entry page
+    const existingToday = current.find(
+      (p) =>
+        p.entryDate === today &&
+        (!isDocEmpty(p.contentJson) || p.handwritingStrokes.length > 0 || p.heading === formatDiaryDate(today))
+    );
+    if (existingToday) {
+      setActivePageNumber(existingToday.pageNumber);
+      bookRef.current?.goToPage(existingToday.pageNumber, true);
+      window.setTimeout(() => {
+        bookRef.current?.focusPageEnd(existingToday.pageNumber);
+      }, 280);
+      return;
+    }
+
+    // 2. Find an existing trailing blank spread, or append a new spread for today
+    const now = new Date().toISOString();
+    const entry: DiaryEntry = {
+      id: generateUuid(),
+      diaryId: currentMeta.id,
+      entryDate: today,
+      title: formatDiaryDate(today),
+      createdAt: now,
+      updatedAt: now,
+    };
+    saveLocalEntry(entry);
+    setEntries((prev) => [...prev, entry]);
+
+    const lastPairLeft = current[current.length - 2];
+    const lastPairRight = current[current.length - 1];
+    if (
+      lastPairLeft &&
+      lastPairRight &&
+      isDocEmpty(lastPairLeft.contentJson) &&
+      isDocEmpty(lastPairRight.contentJson) &&
+      lastPairLeft.handwritingStrokes.length === 0 &&
+      lastPairRight.handwritingStrokes.length === 0
+    ) {
+      const updatedLeft: DiaryPageData = {
+        ...lastPairLeft,
+        entryId: entry.id,
+        entryDate: today,
+        heading: formatDiaryDate(today),
+        updatedAt: now,
+      };
+      const updatedRight: DiaryPageData = {
+        ...lastPairRight,
+        entryId: entry.id,
+        entryDate: today,
+        updatedAt: now,
+      };
+      current[current.length - 2] = updatedLeft;
+      current[current.length - 1] = updatedRight;
+      saveLocalPage(updatedLeft);
+      saveLocalPage(updatedRight);
+      setPages(current);
+      setActivePageNumber(updatedLeft.pageNumber);
+      bookRef.current?.focusPage(updatedLeft.pageNumber, 0, 0);
+    } else {
+      const nextNum = current.length + 1;
+      const newLeft = createBlankPage(
+        currentMeta.id,
+        nextNum,
+        entry.id,
+        today,
+        currentMeta.activeInkColor,
+        formatDiaryDate(today)
+      );
+      const newRight = createBlankPage(
+        currentMeta.id,
+        nextNum + 1,
+        entry.id,
+        today,
+        currentMeta.activeInkColor
+      );
+      const nextPages = [...current, newLeft, newRight];
+      saveLocalPage(newLeft);
+      saveLocalPage(newRight);
+      pagesRef.current = nextPages;
+      setPages(nextPages);
+      setActivePageNumber(newLeft.pageNumber);
+      window.setTimeout(() => {
+        bookRef.current?.focusPage(newLeft.pageNumber, 0, 0);
+      }, 40);
+    }
+    scheduleCloudSync();
+  }, [scheduleCloudSync]);
+
+  // Call-style continuous speech-to-text stored directly as page text
+  const handleDictatedPhrase = useCallback((phrase: string) => {
+    setWritingMode('type');
+    bookRef.current?.appendDictatedText(activePageRef.current, phrase);
+  }, []);
+
+  const voiceCall = useVoiceDictation({
+    scriptMode: (meta?.scriptMode ?? 'english') as ScriptMode,
+    onFinalTranscript: handleDictatedPhrase,
+  });
+
+  const handlePlayVoiceNote = useCallback(
+    async (note: VoiceNoteMeta) => {
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current = null;
+      }
+      if (playingNoteId === note.id) {
+        setPlayingNoteId(null);
+        return;
+      }
+
+      const blob = await fetchVoiceNoteBlob(note);
+      if (!blob) return;
+
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audioPlayerRef.current = audio;
+      setPlayingNoteId(note.id);
+      audio.onended = () => {
+        setPlayingNoteId(null);
+        URL.revokeObjectURL(url);
+      };
+      audio.play().catch(() => {
+        setPlayingNoteId(null);
+        URL.revokeObjectURL(url);
+      });
+    },
+    [playingNoteId]
+  );
+
+  const handleDeleteVoiceNote = useCallback(
+    async (id: string) => {
+      if (playingNoteId === id && audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        setPlayingNoteId(null);
+      }
+      await deleteLocalVoiceNote(id);
+      setVoiceNotes((prev) => prev.filter((v) => v.id !== id));
+    },
+    [playingNoteId]
+  );
+
+  const bookmarkCount = useMemo(() => pages.filter((p) => p.bookmarked).length, [pages]);
+  const leftPageNum = currentSpreadIndex + 1;
+  const rightPageNum = Math.min(pages.length, currentSpreadIndex + 2);
+  const stoppedPage = Math.max(
+    1,
+    Math.min(meta?.stoppedAtPage ?? meta?.lastPageNumber ?? 1, pages.length || 1)
+  );
+  const lastEntryDate = useMemo(() => {
+    const dated = [...pages].reverse().find((p) => Boolean(p.entryDate));
+    return dated?.entryDate;
+  }, [pages]);
+
+  const handleOpenBookFromCover = useCallback(() => {
+    const targetPage = Math.max(
+      1,
+      Math.min(metaRef.current?.stoppedAtPage ?? metaRef.current?.lastPageNumber ?? 1, pagesRef.current.length)
+    );
+    const targetSpread = targetPage % 2 === 1 ? targetPage - 1 : targetPage - 2;
+    setCurrentSpreadIndex(Math.max(0, targetSpread));
+    setActivePageNumber(targetPage);
+    setIsBookOpen(true);
+  }, []);
+
+  // Pre-warm open-book chunks quietly after closed cover renders
+  useEffect(() => {
+    if (!loaded || isBookOpen) return;
+    const timer = window.setTimeout(() => {
+      void import('./components/PhysicalBook');
+      void import('./components/DeskTray');
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [loaded, isBookOpen]);
+
+  if (!loaded || !meta) {
+    return (
+      <div className="desk-environment is-loading">
+        <div className="closed-diary-splash">
+          <span>Preparing Leather Diary...</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="desk-environment">
+      {/* Subtle warm desk lamp ambient glow */}
+      <div className="desk-lamp-glow" aria-hidden="true" />
+
+      {!isBookOpen ? (
+        <>
+          <div className="closed-desk-topbar">
+            <button
+              type="button"
+              className={`brass-btn sync-pill sync-${syncStatus}`}
+              onClick={() => setCloudOpen(true)}
+              title={
+                googleEmail
+                  ? `Synced with Google Drive (${googleEmail})`
+                  : 'Connect Google Drive (Gmail) or cloud sync'
+              }
+            >
+              <span>
+                {googleEmail
+                  ? `Drive: ${googleEmail}`
+                  : syncStatus === 'synced'
+                    ? 'Synced'
+                    : 'Connect Google Drive'}
+              </span>
+            </button>
+          </div>
+
+          <main className="desk-book-stage">
+            <ClosedDiaryCover
+              title={meta.title}
+              stoppedAtPage={stoppedPage}
+              totalPages={pages.length}
+              lastEntryDate={lastEntryDate}
+              bookScale={bookScale}
+              onOpened={handleOpenBookFromCover}
+            />
+          </main>
+        </>
+      ) : (
+        <Suspense
+          fallback={
+            <div className="desk-book-stage">
+              <div className="closed-diary-splash">
+                <span>Opening Pages...</span>
+              </div>
+            </div>
+          }
+        >
+          <DeskTray
+            inkColor={meta.activeInkColor}
+            scriptMode={(meta.scriptMode ?? 'english') as ScriptMode}
+            writingMode={writingMode}
+            nibSize={nibSize}
+            showQuill={meta.showQuill}
+            isOnCall={voiceCall.isOnCall}
+            callSeconds={voiceCall.callSeconds}
+            interimSpeech={voiceCall.interimText}
+            callError={voiceCall.error}
+            activePageNumber={activePageNumber}
+            leftPageNumber={leftPageNum}
+            rightPageNumber={rightPageNum}
+            stoppedAtPage={stoppedPage}
+            totalPages={pages.length}
+            bookmarkCount={bookmarkCount}
+            syncStatus={syncStatus}
+            googleEmail={googleEmail}
+            onSelectInk={handleSelectInk}
+            onToggleScriptMode={handleToggleScriptMode}
+            onChangeMode={setWritingMode}
+            onChangeNibSize={setNibSize}
+            onToggleQuill={() => updateMeta((m) => ({ ...m, showQuill: !m.showQuill }))}
+            onUploadImage={handleUploadImage}
+            onAddStickyNote={handleAddStickyNote}
+            onOpenBurn={() => {
+              voiceCall.stopCall();
+              setBurnModalOpen(true);
+            }}
+            onCloseBook={() => {
+              voiceCall.stopCall();
+              setIsBookOpen(false);
+            }}
+            onToggleVoiceCall={voiceCall.toggleCall}
+            onPrevSpread={() => bookRef.current?.flipPrev('bottom')}
+            onNextSpread={() => bookRef.current?.flipNext('bottom')}
+            onGoToPage={(num) => bookRef.current?.goToPage(num, true)}
+            onJumpToToday={handleJumpToToday}
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenCloud={() => setCloudOpen(true)}
+          />
+
+          <main className="desk-book-stage is-book-just-opened">
+            <PhysicalBook
+              ref={bookRef}
+              pages={pages}
+              currentSpreadIndex={currentSpreadIndex}
+              activePageNumber={activePageNumber}
+              stoppedAtPage={stoppedPage}
+              inkColor={meta.activeInkColor}
+              scriptMode={(meta.scriptMode ?? 'english') as ScriptMode}
+              writingMode={writingMode}
+              nibSize={nibSize}
+              showQuill={meta.showQuill}
+              isDippingInk={isDippingInk}
+              burnTarget={pendingBurn?.target ?? null}
+              voiceNotes={voiceNotes}
+              playingNoteId={playingNoteId}
+              bookScale={bookScale}
+              onSpreadChange={handleSpreadChange}
+              onChangeContent={handleChangeContent}
+              onOverflow={handleOverflow}
+              onFocusPage={handleFocusPage}
+              onBackspaceAtStart={handleBackspaceAtStart}
+              onChangeStrokes={handleChangeStrokes}
+              onChangeImages={handleChangeImages}
+              onChangeStickyNotes={handleChangeStickyNotes}
+              onToggleBookmark={handleToggleBookmark}
+              onSetStoppedRibbon={handleSetStoppedRibbon}
+              onBurnComplete={handleBurnComplete}
+              onPlayVoiceNote={handlePlayVoiceNote}
+              onDeleteVoiceNote={handleDeleteVoiceNote}
+            />
+          </main>
+        </Suspense>
+      )}
+
+      <Suspense fallback={null}>
+        {searchOpen && (
+          <SearchDrawer
+            open={searchOpen}
+            pages={pages}
+            onClose={() => setSearchOpen(false)}
+            onJumpToPage={(num) => bookRef.current?.goToPage(num, true)}
+          />
+        )}
+
+        {cloudOpen && (
+          <CloudSyncModal
+            open={cloudOpen}
+            googleEmail={googleEmail}
+            driveFolderId={driveFolderId}
+            syncError={syncError}
+            onClose={() => setCloudOpen(false)}
+            onSyncNow={() => runCloudSync(false, true)}
+            onGoogleConnected={handleGoogleConnected}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handleImportBackup}
+          />
+        )}
+
+        {burnModalOpen && (
+          <BurnConfirmModal
+            open={burnModalOpen}
+            activePageNumber={activePageNumber}
+            totalPages={pages.length}
+            onClose={() => setBurnModalOpen(false)}
+            onBurnPage={handleRequestBurnPage}
+            onBurnBook={handleRequestBurnBook}
+          />
+        )}
+      </Suspense>
+    </div>
+  );
+}
+
+export default App;

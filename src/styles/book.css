@@ -1,0 +1,2208 @@
+/* ==========================================================================
+   Vellum & Quill — Realistic Physical Leather Diary Stylesheet
+   ========================================================================== */
+
+:root {
+  --desk-wood-dark: #1d120b;
+  --desk-wood-mid: #2b1a10;
+  --desk-wood-light: #3c2517;
+  --leather-dark: #2c170e;
+  --leather-mid: #462516;
+  --leather-edge: #5d3420;
+  --brass-gold: #c9a154;
+  --brass-soft: rgba(214, 174, 96, 0.55);
+  --ui-cream: #f3e9d6;
+  --ui-muted: #c2b093;
+  --crimson-ribbon: #8b1e24;
+  --font-handwriting: 'Marck Script', 'Caveat', 'Noto Serif Telugu', 'Segoe Script', cursive;
+  --font-serif: 'Cormorant Garamond', 'Noto Serif Telugu', Georgia, serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--desk-wood-dark);
+  color: var(--ui-cream);
+  font-family: var(--font-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* --------------------------------------------------------------------------
+   Warm Wooden Desk Environment & Ambient Lighting
+   -------------------------------------------------------------------------- */
+.desk-environment {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 75% 68% at 50% 48%, rgba(255, 221, 166, 0.14) 0%, transparent 65%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 210, 160, 0.015) 0px,
+      rgba(255, 210, 160, 0.015) 2px,
+      transparent 2px,
+      transparent 14px
+    ),
+    radial-gradient(circle at 50% 45%, var(--desk-wood-light) 0%, var(--desk-wood-mid) 52%, var(--desk-wood-dark) 100%);
+  user-select: none;
+}
+
+.desk-environment.is-loading {
+  justify-content: center;
+}
+
+.closed-diary-splash {
+  padding: 28px 46px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, var(--leather-mid), var(--leather-dark));
+  border: 1px solid rgba(201, 161, 84, 0.35);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+  font-size: 20px;
+  letter-spacing: 0.08em;
+  color: var(--ui-cream);
+}
+
+.desk-lamp-glow {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 204, 130, 0.11), transparent 40%),
+    radial-gradient(circle at 50% 50%, transparent 52%, rgba(7, 3, 1, 0.62) 100%);
+  z-index: 1;
+}
+
+/* --------------------------------------------------------------------------
+   Top Desk Ribbon (Subtle Book Navigation)
+   -------------------------------------------------------------------------- */
+.desk-top-bar {
+  position: relative;
+  z-index: 20;
+  width: min(1140px, calc(100vw - 24px));
+  height: 46px;
+  margin-top: 8px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-radius: 10px;
+  background: rgba(24, 14, 9, 0.72);
+  border: 1px solid rgba(201, 161, 84, 0.22);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+}
+
+.desk-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #e9d7b5;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.desk-brand-icon {
+  color: var(--brass-gold);
+}
+
+.book-nav-cluster,
+.desk-action-cluster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brass-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(201, 161, 84, 0.28);
+  background: linear-gradient(180deg, rgba(64, 38, 22, 0.85), rgba(38, 22, 13, 0.9));
+  color: var(--ui-cream);
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 100ms ease;
+}
+
+.brass-btn:hover:not(:disabled) {
+  border-color: rgba(226, 187, 108, 0.65);
+  background: linear-gradient(180deg, rgba(84, 50, 29, 0.92), rgba(48, 27, 16, 0.95));
+}
+
+.brass-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.brass-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.page-indicator-wrap {
+  position: relative;
+}
+
+.page-indicator-btn {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(201, 161, 84, 0.2);
+  background: rgba(16, 9, 6, 0.55);
+  color: #efe1c6;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.page-indicator-btn:hover {
+  border-color: rgba(201, 161, 84, 0.5);
+}
+
+.page-total-muted {
+  color: var(--ui-muted);
+  font-size: 12.5px;
+}
+
+.page-jump-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f5ebd7;
+  color: #2f2014;
+  border: 1px solid #b59460;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+  z-index: 40;
+  font-size: 13px;
+}
+
+.page-jump-popover input {
+  width: 56px;
+  padding: 3px 6px;
+  border: 1px solid #bba076;
+  border-radius: 4px;
+  background: #fffaf0;
+  color: #2a1b10;
+  font-family: var(--font-serif);
+}
+
+.page-jump-popover button {
+  padding: 3px 10px;
+  border: none;
+  border-radius: 4px;
+  background: #462516;
+  color: #f6ebd6;
+  cursor: pointer;
+  font-family: var(--font-serif);
+}
+
+.bookmark-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(154, 34, 42, 0.85);
+  color: #fff3eb;
+  font-size: 11px;
+}
+
+.sync-pill.sync-synced {
+  border-color: rgba(114, 181, 128, 0.48);
+  color: #cde8cf;
+}
+
+.sync-pill.sync-error {
+  border-color: rgba(219, 108, 92, 0.55);
+  color: #f4beb5;
+}
+
+/* --------------------------------------------------------------------------
+   Center Book Stage & Vintage Leather Cover
+   -------------------------------------------------------------------------- */
+.desk-book-stage {
+  position: relative;
+  z-index: 10;
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.leather-book-outer {
+  position: relative;
+  transform-origin: center center;
+  transition: transform 150ms ease-out;
+}
+
+.leather-cover-board {
+  position: relative;
+  width: 1116px;
+  height: 748px;
+  padding: 24px 38px;
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 25% 20%, rgba(110, 62, 34, 0.25), transparent 55%),
+    radial-gradient(circle at 75% 80%, rgba(12, 6, 3, 0.45), transparent 55%),
+    repeating-radial-gradient(
+      circle at 12% 18%,
+      rgba(255, 224, 180, 0.015) 0px,
+      rgba(0, 0, 0, 0.03) 2px,
+      transparent 4px
+    ),
+    linear-gradient(145deg, var(--leather-edge) 0%, var(--leather-mid) 34%, var(--leather-dark) 100%);
+  box-shadow:
+    0 34px 72px rgba(0, 0, 0, 0.78),
+    0 12px 26px rgba(0, 0, 0, 0.6),
+    inset 0 2px 3px rgba(255, 212, 162, 0.18),
+    inset 0 -4px 8px rgba(0, 0, 0, 0.65);
+  border: 1px solid #241109;
+}
+
+.leather-stitching {
+  pointer-events: none;
+  position: absolute;
+  inset: 9px;
+  border-radius: 11px;
+  border: 1.5px dashed rgba(196, 152, 92, 0.32);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.4);
+}
+
+.brass-corner {
+  pointer-events: none;
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  border-color: rgba(206, 164, 86, 0.62);
+  border-style: solid;
+  z-index: 3;
+}
+
+.brass-tl {
+  top: 4px;
+  left: 4px;
+  border-width: 3px 0 0 3px;
+  border-top-left-radius: 13px;
+}
+
+.brass-tr {
+  top: 4px;
+  right: 4px;
+  border-width: 3px 3px 0 0;
+  border-top-right-radius: 13px;
+}
+
+.brass-bl {
+  bottom: 4px;
+  left: 4px;
+  border-width: 0 0 3px 3px;
+  border-bottom-left-radius: 13px;
+}
+
+.brass-br {
+  bottom: 4px;
+  right: 4px;
+  border-width: 0 3px 3px 0;
+  border-bottom-right-radius: 13px;
+}
+
+/* Thick visible stacked paper edges on left & right of open book */
+.paper-stack-edge {
+  pointer-events: none;
+  position: absolute;
+  top: 25px;
+  bottom: 25px;
+  z-index: 2;
+  background: repeating-linear-gradient(
+    90deg,
+    #d6c3a1 0px,
+    #efe3ca 1.5px,
+    #bda682 2.5px
+  );
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+.paper-stack-left {
+  right: calc(100% - 38px);
+  border-radius: 4px 0 0 4px;
+  border-left: 1px solid #9c8462;
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.14), transparent 12%, transparent 88%, rgba(0, 0, 0, 0.16)),
+    repeating-linear-gradient(90deg, #cfb996 0px, #efe2c8 1.5px, #b49b76 2.5px);
+}
+
+.paper-stack-right {
+  left: calc(100% - 38px);
+  border-radius: 0 4px 4px 0;
+  border-right: 1px solid #9c8462;
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.14), transparent 12%, transparent 88%, rgba(0, 0, 0, 0.16)),
+    repeating-linear-gradient(90deg, #b49b76 0px, #efe2c8 1.5px, #cfb996 2.5px);
+}
+
+/* Central Spine Seam & Gutter */
+.book-central-spine {
+  pointer-events: none;
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 50%;
+  width: 34px;
+  transform: translateX(-50%);
+  z-index: 15;
+}
+
+.spine-gutter-glow {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(32, 18, 8, 0.22) 38%,
+    rgba(22, 11, 5, 0.44) 50%,
+    rgba(32, 18, 8, 0.22) 62%,
+    transparent 100%
+  );
+}
+
+.book-spread-stage {
+  position: relative;
+  width: 1040px;
+  height: 700px;
+  z-index: 4;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+
+.stf-host-mount,
+.stf-book-root {
+  width: 1040px;
+  height: 700px;
+}
+
+/* StPageFlip required structural CSS */
+.stf__parent {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  transform: translateZ(0);
+  touch-action: pan-y;
+}
+
+.stf__wrapper {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.stf__block {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  perspective: 2200px;
+}
+
+.stf__item {
+  display: none;
+  position: absolute;
+  transform-style: preserve-3d;
+}
+
+.stf__outerShadow,
+.stf__innerShadow,
+.stf__hardShadow,
+.stf__hardInnerShadow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------------------
+   Physical Aged Vellum Page Design
+   -------------------------------------------------------------------------- */
+.diary-flip-page-shell {
+  width: 520px;
+  height: 700px;
+  overflow: hidden;
+  background: #efe2c7;
+}
+
+.diary-page {
+  position: relative;
+  width: 520px;
+  height: 700px;
+  padding: 36px 52px 34px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      circle at var(--paper-stain-x, 30%) var(--paper-stain-y, 40%),
+      rgba(181, 140, 84, 0.08) 0%,
+      transparent 48%
+    ),
+    radial-gradient(
+      circle at 80% 82%,
+      rgba(162, 118, 65, 0.09) 0%,
+      transparent 42%
+    ),
+    linear-gradient(
+      180deg,
+      var(--paper-tone, #f4ebd8) 0%,
+      var(--paper-tone, #f3e9d4) 85%,
+      var(--paper-tone-edge, #e8d9bc) 100%
+    );
+  color: #2b1f16;
+}
+
+.diary-page.is-left-page {
+  border-right: 1px solid rgba(118, 86, 51, 0.28);
+  box-shadow: inset 10px 0 20px rgba(130, 96, 54, 0.08);
+}
+
+.diary-page.is-right-page {
+  border-left: 1px solid rgba(118, 86, 51, 0.28);
+  box-shadow: inset -10px 0 20px rgba(130, 96, 54, 0.08);
+}
+
+/* Paper grain texture */
+.paper-aging-overlay {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  opacity: 0.35;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.14'/%3E%3C/svg%3E");
+  mix-blend-mode: multiply;
+}
+
+/* Spine paper curvature shadows */
+.spine-curvature-shadow {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 56px;
+  z-index: 2;
+}
+
+.spine-curvature-shadow.spine-right {
+  right: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(128, 92, 52, 0.04) 45%,
+    rgba(72, 45, 22, 0.16) 86%,
+    rgba(42, 22, 10, 0.26) 100%
+  );
+}
+
+.spine-curvature-shadow.spine-left {
+  left: 0;
+  background: linear-gradient(
+    270deg,
+    transparent 0%,
+    rgba(128, 92, 52, 0.04) 45%,
+    rgba(72, 45, 22, 0.16) 86%,
+    rgba(42, 22, 10, 0.26) 100%
+  );
+}
+
+.page-decorative-frame {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  width: 520px;
+  height: 700px;
+  z-index: 2;
+}
+
+/* Bookmark Ribbon */
+.page-bookmark-ribbon {
+  position: absolute;
+  top: 0;
+  width: 24px;
+  height: 36px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 6px;
+  border: none;
+  background: rgba(139, 30, 36, 0.14);
+  color: rgba(139, 30, 36, 0.52);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
+  cursor: pointer;
+  z-index: 10;
+  transition: height 180ms ease, background 180ms ease, color 180ms ease;
+}
+
+.is-left-page .page-bookmark-ribbon {
+  left: 44px;
+}
+
+.is-right-page .page-bookmark-ribbon {
+  right: 44px;
+}
+
+.page-bookmark-ribbon:hover {
+  height: 44px;
+  background: rgba(139, 30, 36, 0.34);
+  color: var(--crimson-ribbon);
+}
+
+.page-bookmark-ribbon.is-bookmarked {
+  height: 50px;
+  background: linear-gradient(180deg, #9d2329, #74151a);
+  color: #f9e6d8;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.25);
+}
+
+/* Page Header */
+.page-header {
+  position: relative;
+  z-index: 4;
+  height: 42px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  margin-bottom: 14px;
+}
+
+.page-header-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+}
+
+.page-date-heading {
+  font-family: var(--font-serif);
+  font-size: 16.5px;
+  font-style: italic;
+  font-weight: 500;
+  color: #5e442b;
+  letter-spacing: 0.02em;
+}
+
+.page-time-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  font-style: italic;
+  color: rgba(94, 68, 43, 0.72);
+  white-space: nowrap;
+}
+
+.page-time-stamp.is-live {
+  color: #6b2919;
+  font-weight: 500;
+}
+
+.page-continuation-tag {
+  font-size: 13px;
+  opacity: 0.55;
+}
+
+.page-header-rule {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(128, 92, 52, 0.08),
+    rgba(128, 92, 52, 0.35) 20%,
+    rgba(128, 92, 52, 0.35) 80%,
+    rgba(128, 92, 52, 0.08)
+  );
+}
+
+/* --------------------------------------------------------------------------
+   Writing Area (Fixed 416 x 504 for Deterministic Pagination)
+   -------------------------------------------------------------------------- */
+.page-writing-zone {
+  position: relative;
+  z-index: 5;
+  width: 416px;
+  height: 504px;
+  overflow: hidden;
+  cursor: text;
+}
+
+.ruled-lines-bg {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    180deg,
+    transparent 0px,
+    transparent 23px,
+    rgba(125, 95, 62, 0.22) 23px,
+    rgba(125, 95, 62, 0.22) 24px
+  );
+  background-size: 100% 24px;
+}
+
+.page-editor-wrap {
+  position: relative;
+  width: 416px;
+  height: 504px;
+  z-index: 2;
+}
+
+.diary-editor-root {
+  width: 100%;
+  height: 100%;
+}
+
+.diary-prosemirror {
+  position: relative;
+  width: 416px;
+  min-height: 504px;
+  outline: none;
+  font-family: var(--font-handwriting);
+  font-size: 20.5px;
+  line-height: 24px;
+  letter-spacing: 0.015em;
+  color: var(--ink-color, #172540);
+  caret-color: var(--ink-wet-color, #253f70);
+  mix-blend-mode: multiply;
+  text-shadow: 0 0 0.45px rgba(23, 37, 64, 0.25);
+  word-break: break-word;
+}
+
+.diary-prosemirror p {
+  margin: 0;
+  padding: 0;
+  min-height: 24px;
+  line-height: 24px;
+}
+
+.diary-prosemirror h2,
+.diary-prosemirror h3 {
+  margin: 0;
+  font-family: var(--font-handwriting);
+  font-size: 23px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.diary-prosemirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: rgba(94, 68, 43, 0.36);
+  pointer-events: none;
+  height: 0;
+  font-style: italic;
+}
+
+/* Fountain pen progressive ink-deposit animation on newly typed characters */
+.ink-fresh-char {
+  display: inline;
+  animation: inkFlowDeposit 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ink-var-1,
+.ink-var-4 {
+  opacity: 0.96;
+}
+.ink-var-2,
+.ink-var-6 {
+  opacity: 0.99;
+}
+.ink-var-3,
+.ink-var-5,
+.ink-var-7 {
+  opacity: 0.93;
+}
+
+@keyframes inkFlowDeposit {
+  0% {
+    opacity: 0.15;
+    color: var(--ink-wet-color, #253f70);
+    text-shadow: 0 0 4px var(--ink-halo, rgba(23, 37, 64, 0.25));
+    filter: blur(0.45px);
+  }
+  45% {
+    opacity: 0.85;
+    color: var(--ink-wet-color, #253f70);
+    text-shadow: 0 0 2px var(--ink-halo, rgba(23, 37, 64, 0.22));
+    filter: blur(0.15px);
+  }
+  100% {
+    opacity: 1;
+    color: var(--ink-color, #172540);
+    text-shadow: 0 0 0.45px rgba(23, 37, 64, 0.24);
+    filter: blur(0);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Freehand Handwriting SVG + Canvas Layer
+   -------------------------------------------------------------------------- */
+.freehand-layer {
+  position: absolute;
+  inset: 0;
+  width: 416px;
+  height: 504px;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.freehand-svg,
+.freehand-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.freehand-ink-path {
+  mix-blend-mode: multiply;
+}
+
+.freehand-layer.is-drawing-active {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.freehand-layer.is-drawing-active.is-eraser {
+  cursor: cell;
+}
+
+.freehand-layer.is-drawing-active .freehand-canvas {
+  touch-action: none;
+}
+
+/* Voice Memo Chips tucked below writing zone */
+.page-voice-strip {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+  max-height: 36px;
+  overflow: hidden;
+}
+
+.voice-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: rgba(112, 74, 38, 0.12);
+  border: 1px solid rgba(112, 74, 38, 0.28);
+  color: #3f2815;
+  font-size: 11.5px;
+}
+
+.voice-chip.is-playing {
+  background: rgba(139, 30, 36, 0.14);
+  border-color: rgba(139, 30, 36, 0.45);
+  color: #74151a;
+}
+
+.voice-chip-play,
+.voice-chip-del {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 6px;
+  font-family: var(--font-serif);
+  font-size: 11.5px;
+}
+
+.voice-chip-del {
+  padding-left: 2px;
+  opacity: 0.6;
+}
+.voice-chip-del:hover {
+  opacity: 1;
+}
+
+/* Page Footer */
+.page-footer {
+  margin-top: auto;
+  position: relative;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 6px;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  color: #6a4d32;
+  letter-spacing: 0.08em;
+}
+
+.page-number-ornament {
+  opacity: 0.55;
+}
+
+/* Page Corner Turn Hotspots */
+.corner-turn-hotspot {
+  position: absolute;
+  width: 58px;
+  height: 58px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  z-index: 12;
+  transition: background 180ms ease;
+}
+
+.corner-top-left {
+  top: 0;
+  left: 0;
+}
+.corner-bottom-left {
+  bottom: 0;
+  left: 0;
+}
+.corner-top-right {
+  top: 0;
+  right: 0;
+}
+.corner-bottom-right {
+  bottom: 0;
+  right: 0;
+}
+
+.corner-bottom-right:hover {
+  background: linear-gradient(315deg, rgba(135, 96, 52, 0.2) 0%, transparent 55%);
+}
+.corner-top-right:hover {
+  background: linear-gradient(225deg, rgba(135, 96, 52, 0.2) 0%, transparent 55%);
+}
+.corner-bottom-left:hover {
+  background: linear-gradient(45deg, rgba(135, 96, 52, 0.2) 0%, transparent 55%);
+}
+.corner-top-left:hover {
+  background: linear-gradient(135deg, rgba(135, 96, 52, 0.2) 0%, transparent 55%);
+}
+
+/* --------------------------------------------------------------------------
+   Interactive Fountain Pen / Feather Quill Overlay
+   -------------------------------------------------------------------------- */
+.interactive-quill-overlay {
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 25;
+  transform-origin: 2px 146px;
+  /* Anchored so nib tip (2, 146) lands right at (x, y) */
+  margin-left: -2px;
+  margin-top: -146px;
+  transition: transform 95ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.interactive-quill-overlay.is-resting {
+  opacity: 0.72;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms ease;
+}
+
+.interactive-quill-overlay.is-dipping {
+  animation: quillDip 460ms ease-in-out;
+}
+
+@keyframes quillDip {
+  0% {
+    margin-top: -146px;
+  }
+  40% {
+    margin-top: -118px;
+    filter: brightness(1.08);
+  }
+  100% {
+    margin-top: -146px;
+  }
+}
+
+.nib-ink-spark {
+  position: absolute;
+  left: -2px;
+  top: 142px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.nib-ink-spark.is-sparking {
+  opacity: 0.75;
+  transform: scale(1.25);
+}
+
+/* --------------------------------------------------------------------------
+   Bottom Desk Tray (Inkwells, Pen Modes, Voice Note Recorder)
+   -------------------------------------------------------------------------- */
+.desk-bottom-tray {
+  position: relative;
+  z-index: 20;
+  margin-bottom: 10px;
+  padding: 6px 16px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+  border-radius: 12px;
+  background: rgba(24, 14, 9, 0.78);
+  border: 1px solid rgba(201, 161, 84, 0.24);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+}
+
+.tray-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ui-muted);
+  margin-right: 4px;
+}
+
+.inkwell-group,
+.mode-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ink-bottle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(201, 161, 84, 0.16);
+  background: rgba(44, 24, 14, 0.6);
+  color: #e4d4b7;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.ink-bottle-btn.is-active {
+  border-color: var(--brass-gold);
+  background: rgba(74, 42, 23, 0.92);
+  color: #fff6e5;
+  box-shadow: 0 0 12px rgba(201, 161, 84, 0.2);
+}
+
+.ink-bottle-glass {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px 4px 5px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: inset 0 -2px 4px rgba(0, 0, 0, 0.45);
+}
+
+.ink-bottle-cap {
+  display: none;
+}
+
+.tray-divider {
+  width: 1px;
+  height: 22px;
+  background: rgba(201, 161, 84, 0.22);
+}
+
+.tray-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(201, 161, 84, 0.2);
+  background: rgba(38, 22, 13, 0.68);
+  color: #dfd0b4;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tray-tool-btn.is-active {
+  border-color: var(--brass-gold);
+  background: rgba(94, 56, 30, 0.9);
+  color: #fff5e3;
+}
+
+.nib-size-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(18, 10, 6, 0.5);
+}
+
+.nib-dot-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.nib-dot-btn span {
+  border-radius: 50%;
+  background: #e9d7b5;
+}
+
+.nib-dot-btn.is-active {
+  border-color: var(--brass-gold);
+  background: rgba(201, 161, 84, 0.18);
+}
+
+.voice-record-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(201, 161, 84, 0.35);
+  background: linear-gradient(180deg, #4b2819, #2f180e);
+  color: #f6e9d3;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.voice-record-btn.is-recording {
+  border-color: #d9534f;
+  background: linear-gradient(180deg, #98252b, #6a1419);
+  color: #fff;
+  animation: recPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes recPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(217, 83, 79, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(217, 83, 79, 0);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Search Drawer & Cloud Sync Modal (Aged Parchment Overlays)
+   -------------------------------------------------------------------------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(10, 5, 2, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.parchment-drawer {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  width: min(400px, calc(100vw - 28px));
+  border-radius: 12px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: linear-gradient(180deg, #f5ebd7, #ead9ba);
+  color: #2c1d12;
+  border: 2px solid #8d683b;
+  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.55);
+}
+
+.parchment-modal {
+  width: min(440px, 100%);
+  border-radius: 12px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: linear-gradient(180deg, #f5ebd7, #ead9ba);
+  color: #2c1d12;
+  border: 2px solid #8d683b;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.drawer-head h2 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 20px;
+  color: #3a2313;
+}
+
+.icon-close-btn {
+  border: none;
+  background: transparent;
+  color: #5b3d24;
+  cursor: pointer;
+  padding: 4px;
+}
+
+.drawer-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #b59467;
+  background: #fffaf0;
+}
+
+.drawer-search-box input {
+  border: none;
+  outline: none;
+  flex: 1;
+  background: transparent;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  color: #2c1d12;
+}
+
+.drawer-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.drawer-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid #bca074;
+  background: rgba(255, 250, 240, 0.55);
+  color: #4b311d;
+  cursor: pointer;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+}
+
+.drawer-tabs button.is-active {
+  background: #462516;
+  color: #f6ebd6;
+  border-color: #462516;
+}
+
+.drawer-results {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.drawer-result-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(139, 102, 58, 0.3);
+  background: rgba(255, 250, 240, 0.72);
+  color: #2c1d12;
+  cursor: pointer;
+  font-family: var(--font-serif);
+}
+
+.drawer-result-card:hover {
+  border-color: #6b4523;
+  background: #fffbf2;
+}
+
+.result-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #6b4d31;
+  margin-bottom: 4px;
+}
+
+.result-page-badge {
+  font-weight: 600;
+  color: #462516;
+}
+
+.result-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.result-bookmark-icon {
+  margin-left: auto;
+  color: var(--crimson-ribbon);
+}
+
+.result-snippet {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.35;
+  color: #362619;
+}
+
+.drawer-empty {
+  text-align: center;
+  color: #6e5238;
+  font-style: italic;
+}
+
+.modal-subtitle {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: #4b3320;
+}
+
+.cloud-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cloud-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #3e2817;
+}
+
+.cloud-form input {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #b59467;
+  background: #fffaf0;
+  color: #2c1d12;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+}
+
+.cloud-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.primary-wax-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 7px;
+  border: 1px solid #5d1418;
+  background: linear-gradient(180deg, #98252b, #6f161b);
+  color: #fff3eb;
+  font-family: var(--font-serif);
+  font-size: 14.5px;
+  cursor: pointer;
+}
+
+.primary-wax-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  color: #5c371d;
+  text-decoration: underline;
+  cursor: pointer;
+  font-family: var(--font-serif);
+  font-size: 13.5px;
+}
+
+.link-btn.subtle {
+  align-self: flex-start;
+  font-size: 12.5px;
+  opacity: 0.78;
+}
+
+.cloud-connected-card {
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid #bfa173;
+  background: rgba(255, 250, 240, 0.7);
+}
+
+.cloud-connected-card p {
+  margin: 0 0 10px;
+}
+
+.cloud-status-msg {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(70, 37, 22, 0.1);
+  color: #3c2112;
+  font-size: 13.5px;
+}
+
+.spin {
+  animation: spinAnim 1s linear infinite;
+}
+
+@keyframes spinAnim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Responsive adjustments for smaller screens */
+@media (max-width: 760px) {
+  .desk-brand {
+    display: none;
+  }
+  .desk-top-bar {
+    height: auto;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .ink-bottle-name {
+    display: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Tenglish -> Telugu Live Preview Chip
+   -------------------------------------------------------------------------- */
+.tenglish-live-preview {
+  position: absolute;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #2f1b10;
+  color: #f8eed9;
+  border: 1px solid rgba(201, 161, 84, 0.55);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.tenglish-latin {
+  opacity: 0.72;
+  font-family: var(--font-serif);
+}
+
+.tenglish-arrow {
+  color: var(--brass-gold);
+  font-size: 11px;
+}
+
+.tenglish-telugu {
+  font-family: 'Noto Serif Telugu', serif;
+  font-weight: 500;
+  color: #ffe8b8;
+}
+
+.telugu-toggle.is-active {
+  border-color: #d9a74e;
+  background: rgba(114, 62, 24, 0.92);
+  color: #fff3da;
+}
+
+/* --------------------------------------------------------------------------
+   Silk Reading Ribbon ("Stopped at Page X")
+   -------------------------------------------------------------------------- */
+.ribbon-jump-btn {
+  border-color: rgba(168, 42, 48, 0.65);
+}
+
+.ribbon-swatch {
+  width: 8px;
+  height: 14px;
+  background: linear-gradient(180deg, #b52b31, #751419);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 74%, 0 100%);
+  display: inline-block;
+}
+
+.reading-silk-ribbon {
+  position: absolute;
+  top: 0;
+  z-index: 14;
+  width: 34px;
+  height: 92px;
+  padding-top: 8px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  background: linear-gradient(90deg, #74161b 0%, #a5272d 48%, #6d1217 100%);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 84%, 0 100%);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+}
+
+.reading-silk-ribbon.is-left-ribbon {
+  right: 36px;
+}
+
+.reading-silk-ribbon.is-right-ribbon {
+  left: 36px;
+}
+
+.reading-ribbon-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-family: var(--font-serif);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: #f9dfb0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+}
+
+.reading-ribbon-pin {
+  position: absolute;
+  top: 6px;
+  z-index: 11;
+  border: 1px dashed rgba(139, 30, 36, 0.28);
+  border-radius: 4px;
+  background: rgba(139, 30, 36, 0.05);
+  color: rgba(120, 26, 32, 0.62);
+  font-family: var(--font-serif);
+  font-size: 10px;
+  padding: 1px 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease, background 150ms ease;
+}
+
+.diary-page:hover .reading-ribbon-pin {
+  opacity: 0.85;
+}
+
+.reading-ribbon-pin:hover {
+  opacity: 1 !important;
+  background: rgba(139, 30, 36, 0.14);
+}
+
+.reading-ribbon-pin.is-left-ribbon {
+  right: 34px;
+}
+
+.reading-ribbon-pin.is-right-ribbon {
+  left: 34px;
+}
+
+/* --------------------------------------------------------------------------
+   Taped Photos & Sticky Note Slips ("Stick Pages")
+   -------------------------------------------------------------------------- */
+.page-attachments-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+}
+
+.page-photo-card {
+  pointer-events: auto;
+  position: absolute;
+  margin: 0;
+  padding: 6px 6px 8px;
+  background: #fdf9f0;
+  border: 1px solid rgba(132, 102, 68, 0.32);
+  border-radius: 3px;
+  box-shadow: 0 8px 18px rgba(34, 18, 6, 0.28);
+  cursor: grab;
+  user-select: none;
+}
+
+.page-photo-card:active {
+  cursor: grabbing;
+}
+
+.page-photo-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 155px;
+  object-fit: cover;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.photo-loading-placeholder {
+  width: 100%;
+  height: 92px;
+  display: grid;
+  place-items: center;
+  background: rgba(181, 148, 102, 0.14);
+  color: #6b4d31;
+  font-size: 12px;
+  font-style: italic;
+  border-radius: 2px;
+}
+
+.washi-tape {
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  transform: translateX(-50%) rotate(-2deg);
+  width: 44px;
+  height: 13px;
+  background: rgba(218, 192, 138, 0.72);
+  border-left: 1px dashed rgba(145, 114, 65, 0.3);
+  border-right: 1px dashed rgba(145, 114, 65, 0.3);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.photo-caption-input {
+  width: 100%;
+  margin-top: 4px;
+  border: none;
+  outline: none;
+  background: transparent;
+  text-align: center;
+  font-family: var(--font-handwriting);
+  font-size: 14px;
+  color: #3e2b1c;
+}
+
+.attachment-remove-btn {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(110, 74, 42, 0.45);
+  background: #f8eed9;
+  color: #5b331d;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.page-photo-card:hover .attachment-remove-btn,
+.page-sticky-slip:hover .sticky-actions {
+  opacity: 1;
+}
+
+.page-sticky-slip {
+  pointer-events: auto;
+  position: absolute;
+  width: 150px;
+  min-height: 112px;
+  padding: 5px 8px 8px;
+  border-radius: 2px 2px 8px 2px;
+  box-shadow:
+    0 7px 14px rgba(42, 24, 8, 0.22),
+    inset 0 -8px 14px rgba(130, 96, 48, 0.08);
+  border: 1px solid rgba(135, 102, 58, 0.26);
+  display: flex;
+  flex-direction: column;
+  cursor: grab;
+}
+
+.page-sticky-slip.tint-parchment {
+  background: linear-gradient(165deg, #fbf0ba, #f2df8f);
+}
+
+.page-sticky-slip.tint-sage {
+  background: linear-gradient(165deg, #e1ecd2, #cdddb8);
+}
+
+.page-sticky-slip.tint-blush {
+  background: linear-gradient(165deg, #f7dfda, #ebc4bc);
+}
+
+.sticky-slip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+
+.sticky-pin {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #e7c675, #8e6421);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.sticky-drag-hint {
+  font-family: var(--font-serif);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(68, 45, 24, 0.52);
+}
+
+.sticky-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.35;
+  transition: opacity 140ms ease;
+}
+
+.sticky-actions button {
+  border: none;
+  background: transparent;
+  color: #4f3119;
+  cursor: pointer;
+  padding: 2px;
+  display: grid;
+  place-items: center;
+}
+
+.sticky-slip-textarea {
+  width: 100%;
+  flex: 1;
+  min-height: 78px;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  font-family: var(--font-handwriting);
+  font-size: 16.5px;
+  line-height: 19px;
+  color: #242129;
+}
+
+/* --------------------------------------------------------------------------
+   Burn Page / Burn Book Fire Overlay & Modal
+   -------------------------------------------------------------------------- */
+.burn-tray-btn {
+  border-color: rgba(212, 92, 42, 0.45);
+  color: #f6c3a4;
+}
+
+.burn-tray-btn:hover {
+  border-color: #ff7b39;
+  background: rgba(128, 36, 16, 0.88);
+  color: #fff2e8;
+}
+
+.burn-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 40;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.burn-overlay.burn-target-left-page {
+  left: 0;
+  width: 520px;
+}
+
+.burn-overlay.burn-target-right-page {
+  left: 520px;
+  width: 520px;
+}
+
+.burn-overlay.burn-target-book {
+  left: 0;
+  width: 1040px;
+}
+
+.burn-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.burn-title-icon {
+  color: #b43618;
+}
+
+.burn-choice-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.burn-choice-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 8px;
+  border: 1px solid #b88454;
+  background: rgba(255, 248, 236, 0.85);
+  color: #351d10;
+  cursor: pointer;
+  font-family: var(--font-serif);
+  transition: all 140ms ease;
+}
+
+.burn-choice-btn:hover {
+  border-color: #b83c18;
+  background: #fff4ea;
+}
+
+.burn-choice-btn.is-danger {
+  border-color: rgba(154, 34, 42, 0.55);
+  background: rgba(154, 34, 42, 0.08);
+}
+
+.burn-choice-btn.is-danger:hover {
+  border-color: #9a222a;
+  background: rgba(154, 34, 42, 0.16);
+}
+
+.burn-choice-btn strong {
+  display: block;
+  font-size: 15px;
+  margin-bottom: 2px;
+}
+
+.burn-choice-btn span {
+  display: block;
+  font-size: 13px;
+  color: #5c3c27;
+}
+
+.drive-setup-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: #593922;
+}
+
+.drive-setup-hint code {
+  background: rgba(70, 37, 22, 0.1);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.backup-divider-row {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px dashed rgba(139, 102, 58, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: #543722;
+}
+
+/* --------------------------------------------------------------------------
+   Closed Hardbound Leather Diary Cover & 3D Open Animation
+   -------------------------------------------------------------------------- */
+.closed-desk-topbar {
+  position: relative;
+  z-index: 20;
+  width: min(1140px, calc(100vw - 24px));
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 12px;
+}
+
+.closed-book-stage {
+  position: relative;
+  transform-origin: center center;
+  perspective: 2200px;
+}
+
+.closed-diary-book {
+  position: relative;
+  width: 540px;
+  height: 720px;
+  cursor: pointer;
+  transform-style: preserve-3d;
+  transition: transform 240ms ease;
+}
+
+.closed-diary-book:hover {
+  transform: translateY(-4px) rotateX(2deg);
+}
+
+.closed-page-block-right {
+  position: absolute;
+  top: 14px;
+  right: -12px;
+  bottom: 14px;
+  width: 16px;
+  border-radius: 0 5px 5px 0;
+  background: repeating-linear-gradient(
+    90deg,
+    #d2be9c 0px,
+    #efe3c8 1.5px,
+    #b79d78 2.5px
+  );
+  box-shadow: 6px 8px 18px rgba(0, 0, 0, 0.55);
+}
+
+.closed-page-block-bottom {
+  position: absolute;
+  left: 20px;
+  right: -4px;
+  bottom: -10px;
+  height: 14px;
+  border-radius: 0 0 6px 6px;
+  background: repeating-linear-gradient(
+    180deg,
+    #cfb892 0px,
+    #eadbc0 1.5px,
+    #ac926c 2.5px
+  );
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.65);
+}
+
+.closed-ribbon-tail {
+  position: absolute;
+  left: 245px;
+  bottom: -48px;
+  width: 32px;
+  height: 58px;
+  background: linear-gradient(90deg, #6e1217, #a3252c 50%, #681015);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 10px;
+  z-index: 1;
+}
+
+.closed-ribbon-tail span {
+  font-family: var(--font-serif);
+  font-size: 11.5px;
+  color: #f8ddab;
+  letter-spacing: 0.04em;
+}
+
+.closed-front-cover {
+  position: relative;
+  width: 540px;
+  height: 720px;
+  border-radius: 8px 16px 16px 8px;
+  transform-origin: left center;
+  transition: transform 640ms cubic-bezier(0.28, 0.84, 0.42, 1), opacity 520ms ease;
+  background:
+    radial-gradient(circle at 36% 24%, rgba(128, 70, 38, 0.28), transparent 52%),
+    radial-gradient(circle at 72% 82%, rgba(12, 6, 2, 0.55), transparent 58%),
+    repeating-radial-gradient(
+      circle at 15% 22%,
+      rgba(255, 224, 180, 0.018) 0px,
+      rgba(0, 0, 0, 0.035) 2px,
+      transparent 4px
+    ),
+    linear-gradient(142deg, #5e331f 0%, #3d1f12 42%, #241109 100%);
+  border: 1px solid #1c0d07;
+  box-shadow:
+    0 34px 70px rgba(0, 0, 0, 0.8),
+    inset 3px 0 8px rgba(255, 214, 165, 0.14),
+    inset -4px -4px 14px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  z-index: 3;
+}
+
+.closed-diary-book.is-opening .closed-front-cover {
+  transform: rotateY(-148deg);
+  opacity: 0.25;
+}
+
+.closed-spine-hinge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30px;
+  border-radius: 8px 0 0 8px;
+  background: linear-gradient(
+    90deg,
+    rgba(22, 10, 5, 0.65) 0%,
+    rgba(95, 52, 30, 0.35) 45%,
+    rgba(18, 8, 4, 0.6) 88%,
+    transparent 100%
+  );
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 58px 0;
+}
+
+.spine-rib {
+  display: block;
+  width: 100%;
+  height: 11px;
+  background: linear-gradient(
+    180deg,
+    rgba(235, 192, 138, 0.22),
+    rgba(44, 21, 12, 0.85) 60%,
+    rgba(10, 4, 2, 0.9)
+  );
+  border-top: 1px solid rgba(214, 174, 96, 0.35);
+  border-bottom: 1px solid rgba(214, 174, 96, 0.2);
+}
+
+.cover-gold-filigree {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  width: 540px;
+  height: 720px;
+}
+
+.cover-emblem-wrap {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  padding-left: 16px;
+}
+
+.cover-celestial-crest {
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.45));
+}
+
+.cover-title-plate {
+  width: 320px;
+  padding: 20px 24px;
+  border-radius: 10px;
+  text-align: center;
+  background: linear-gradient(160deg, rgba(44, 23, 14, 0.9), rgba(24, 12, 7, 0.95));
+  border: 1.5px solid rgba(214, 174, 96, 0.58);
+  box-shadow:
+    inset 0 0 18px rgba(0, 0, 0, 0.65),
+    0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+.cover-plate-eyebrow {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  color: rgba(226, 188, 110, 0.78);
+  margin-bottom: 6px;
+}
+
+.cover-plate-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 31px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #f3dfb2;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.cover-plate-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 10px 0;
+  color: #d6ae60;
+}
+
+.cover-plate-divider::before,
+.cover-plate-divider::after {
+  content: '';
+  width: 48px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(214, 174, 96, 0.65), transparent);
+}
+
+.cover-plate-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: #dcc290;
+}
+
+.cover-plate-date {
+  margin-top: 5px;
+  font-size: 12px;
+  font-style: italic;
+  color: rgba(220, 194, 144, 0.72);
+}
+
+/* Right Fore-Edge Brass Clasp */
+.cover-brass-clasp {
+  position: absolute;
+  right: -14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 34px;
+  height: 76px;
+  border-radius: 6px 10px 10px 6px;
+  background: linear-gradient(180deg, #deb96c 0%, #a57b33 52%, #76531c 100%);
+  border: 1px solid #4d350f;
+  box-shadow:
+    0 8px 18px rgba(0, 0, 0, 0.58),
+    inset 0 1px 2px rgba(255, 240, 196, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  color: #2f1b08;
+  transition: transform 240ms ease;
+}
+
+.closed-diary-book:hover .cover-brass-clasp {
+  transform: translateY(-50%) translateX(3px);
+}
+
+.cover-brass-clasp.is-unlatched {
+  transform: translateY(-50%) translateX(18px) rotate(12deg);
+}
+
+.clasp-rivet {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #543710;
+  box-shadow: inset 0 1px 1px rgba(255, 232, 178, 0.45);
+}
+
+.cover-open-prompt {
+  position: absolute;
+  bottom: 42px;
+  left: 16px;
+  right: 0;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: rgba(235, 208, 152, 0.65);
+  transition: color 180ms ease;
+}
+
+.closed-diary-book:hover .cover-open-prompt {
+  color: #f5dfb0;
+}
+
+.is-book-just-opened {
+  animation: bookRevealFade 360ms ease-out;
+}
+
+@keyframes bookRevealFade {
+  from {
+    opacity: 0.35;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Live Call-Style Voice-to-Text Banner
+   -------------------------------------------------------------------------- */
+.voice-call-live-banner {
+  position: relative;
+  z-index: 22;
+  max-width: min(860px, calc(100vw - 24px));
+  margin-bottom: 6px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(34, 16, 11, 0.9);
+  border: 1px solid rgba(217, 108, 92, 0.55);
+  color: #f6ead6;
+  font-size: 13px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+}
+
+.voice-call-live-banner.is-error {
+  border-color: #d9534f;
+  color: #ffd5d1;
+}
+
+.call-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e0544e;
+  box-shadow: 0 0 8px #e0544e;
+  flex-shrink: 0;
+  animation: recPulse 1.2s ease-in-out infinite;
+}
+
+.call-status-label {
+  font-weight: 600;
+  color: #f4d3a1;
+  white-space: nowrap;
+}
+
+.call-interim-text {
+  font-style: italic;
+  color: #e6d7be;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
