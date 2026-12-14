@@ -30,6 +30,7 @@ import {
 import {
   burnBookInGoogleDrive,
   deleteDriveFile,
+  deleteReadablePageFromDrive,
   getStoredGoogleSession,
   getValidGoogleSession,
   isServerOAuthConfigured,
@@ -73,25 +74,42 @@ import type {
 } from './types/diary';
 
 const PENDING_SYNC_KEY = 'vellum_pending_cloud_sync';
+const PENDING_FORCE_OVERWRITE_KEY = 'vellum_pending_force_overwrite';
 
-function readPendingCloudSync(): boolean {
+function readStorageFlag(key: string): boolean {
   try {
-    return localStorage.getItem(PENDING_SYNC_KEY) === '1';
+    return localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
 }
 
-function writePendingCloudSync(pending: boolean): void {
+function writeStorageFlag(key: string, value: boolean): void {
   try {
-    if (pending) {
-      localStorage.setItem(PENDING_SYNC_KEY, '1');
+    if (value) {
+      localStorage.setItem(key, '1');
     } else {
-      localStorage.removeItem(PENDING_SYNC_KEY);
+      localStorage.removeItem(key);
     }
   } catch {
     // Ignore storage quota/access errors
   }
+}
+
+function readPendingCloudSync(): boolean {
+  return readStorageFlag(PENDING_SYNC_KEY);
+}
+
+function writePendingCloudSync(pending: boolean): void {
+  writeStorageFlag(PENDING_SYNC_KEY, pending);
+}
+
+function readPendingForceOverwrite(): boolean {
+  return readStorageFlag(PENDING_FORCE_OVERWRITE_KEY);
+}
+
+function writePendingForceOverwrite(pending: boolean): void {
+  writeStorageFlag(PENDING_FORCE_OVERWRITE_KEY, pending);
 }
 
 function isNetworkError(err: unknown): boolean {
@@ -318,7 +336,8 @@ export function App() {
             let anySynced = false;
 
             if (driveSession) {
-              const driveMerged = await syncWithGoogleDrive(currentSnapshot, forceDriveOverwrite);
+              const shouldForceOverwrite = forceDriveOverwrite || readPendingForceOverwrite();
+              const driveMerged = await syncWithGoogleDrive(currentSnapshot, shouldForceOverwrite);
               const normalizedDrive = {
                 meta: driveMerged.meta,
                 entries: driveMerged.entries,
@@ -377,6 +396,7 @@ export function App() {
                   retryTimerRef.current = null;
                 }
                 writePendingCloudSync(false);
+                writePendingForceOverwrite(false);
                 applySyncedSnapshotToUi(
                   currentSnapshot,
                   currentSnapshot.pages.length !== prevPageCount ||
@@ -928,8 +948,15 @@ export function App() {
         audioPlayerRef.current = null;
       }
       setPlayingNoteId(null);
-      await burnBookInCloud(currentMeta.id, voiceNotesRef.current);
-      await burnBookInGoogleDrive(pagesRef.current, voiceNotesRef.current);
+      if (syncDebounceRef.current) {
+        window.clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
+      }
+      let driveBurnOk = true;
+      await burnBookInCloud(currentMeta.id, voiceNotesRef.current).catch(() => {});
+      await burnBookInGoogleDrive(pagesRef.current, voiceNotesRef.current).catch(() => {
+        driveBurnOk = false;
+      });
       await clearEntireLocalDiary();
 
       const today = getTodayIsoDate();
@@ -973,12 +1000,27 @@ export function App() {
       await saveLocalEntry(freshEntry);
       for (const p of freshPages) await saveLocalPage(p);
 
+      metaRef.current = freshMeta;
+      entriesRef.current = [freshEntry];
+      pagesRef.current = freshPages;
+      voiceNotesRef.current = [];
+      localVersionRef.current += 1;
+
       setMeta(freshMeta);
       setEntries([freshEntry]);
       setPages(freshPages);
       setVoiceNotes([]);
       setCurrentSpreadIndex(0);
       setActivePageNumber(1);
+      if (driveBurnOk) {
+        dirtySyncRef.current = false;
+        writePendingCloudSync(false);
+        writePendingForceOverwrite(false);
+      } else {
+        dirtySyncRef.current = true;
+        writePendingCloudSync(true);
+        writePendingForceOverwrite(true);
+      }
       window.setTimeout(() => {
         bookRef.current?.goToPage(1, false);
         bookRef.current?.syncPageEditor(1, createEmptyDoc());
@@ -986,16 +1028,18 @@ export function App() {
       return;
     }
 
-    // Burn a single page and permanently forget its text/media
+    // Burn a single page and permanently forget its text/media (locally + Google Drive + Supabase)
     const targetNum = burn.pageNumber ?? activePageNumber;
     const currentPages = [...pagesRef.current];
     const targetIdx = currentPages.findIndex((p) => p.pageNumber === targetNum);
     if (targetIdx === -1) return;
 
     const doomedPage = currentPages[targetIdx];
-    if (doomedPage.readableDriveFileId) {
-      await deleteDriveFile(doomedPage.readableDriveFileId).catch(() => {});
-    }
+    await deleteReadablePageFromDrive(
+      doomedPage.pageNumber,
+      doomedPage.entryDate,
+      doomedPage.readableDriveFileId
+    ).catch(() => {});
     for (const img of doomedPage.images ?? []) {
       if (img.driveFileId) {
         await deleteDriveFile(img.driveFileId).catch(() => {});
@@ -1009,7 +1053,9 @@ export function App() {
       await deleteLocalVoiceNote(vn.id);
     }
     if (attachedVoice.length > 0) {
-      setVoiceNotes((prev) => prev.filter((v) => v.pageId !== doomedPage.id));
+      const remainingVoices = voiceNotesRef.current.filter((v) => v.pageId !== doomedPage.id);
+      voiceNotesRef.current = remainingVoices;
+      setVoiceNotes(remainingVoices);
     }
 
     await deleteLocalPage(doomedPage.id);
@@ -1062,15 +1108,23 @@ export function App() {
     pagesRef.current = nextPages;
     setPages(nextPages);
     setActivePageNumber(nextSafePage);
-    updateMeta((m) => ({
-      ...m,
-      lastPageNumber: nextSafePage,
-      stoppedAtPage: nextStopped,
-      deletedPageIds: Array.from(new Set([...(m.deletedPageIds ?? []), doomedPage.id])),
-      deletedVoiceNoteIds: Array.from(
-        new Set([...(m.deletedVoiceNoteIds ?? []), ...attachedVoice.map((v) => v.id)])
-      ),
-    }));
+    updateMeta(
+      (m) => ({
+        ...m,
+        lastPageNumber: nextSafePage,
+        stoppedAtPage: nextStopped,
+        deletedPageIds: Array.from(new Set([...(m.deletedPageIds ?? []), doomedPage.id])),
+        deletedVoiceNoteIds: Array.from(
+          new Set([...(m.deletedVoiceNoteIds ?? []), ...attachedVoice.map((v) => v.id)])
+        ),
+      }),
+      false
+    );
+    writePendingForceOverwrite(true);
+    if (syncDebounceRef.current) {
+      window.clearTimeout(syncDebounceRef.current);
+      syncDebounceRef.current = null;
+    }
 
     window.setTimeout(() => {
       for (const p of nextPages) {
@@ -1080,7 +1134,7 @@ export function App() {
     }, 40);
     // Force-overwrite Drive with the post-burn pages so the burned page stays forgotten
     window.setTimeout(() => {
-      runCloudSync(true);
+      void runCloudSync(true, false);
     }, 80);
   }, [activePageNumber, pendingBurn, runCloudSync, updateMeta]);
 

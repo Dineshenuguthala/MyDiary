@@ -567,16 +567,25 @@ export function mergeBookPayloads(
     }
   }
 
+  const localById = new Map<string, DiaryPageData>();
   const pageByNum = new Map<number, DiaryPageData>();
   if (!localPristine) {
     for (const p of local.pages) {
       if (!deletedPageSet.has(p.id)) {
-        pageByNum.set(p.pageNumber, normalizeMergedPage(p));
+        const normalized = normalizeMergedPage(p);
+        pageByNum.set(p.pageNumber, normalized);
+        localById.set(p.id, normalized);
       }
     }
   }
   for (const rp of remote.pages) {
     if (deletedPageSet.has(rp.id)) continue;
+    // If this page ID already shifted to a different pageNumber locally (e.g. after burning a page),
+    // do not resurrect it at its old remote pageNumber.
+    const localSameId = localById.get(rp.id);
+    if (localSameId && localSameId.pageNumber !== rp.pageNumber) {
+      continue;
+    }
     const existing = pageByNum.get(rp.pageNumber);
     const existingEmpty = existing ? isPristineOrEmptyPage(existing) : true;
     const remoteHasContent = !isPristineOrEmptyPage(rp);
@@ -993,35 +1002,55 @@ export async function deleteDriveFile(driveFileId: string): Promise<void> {
   }
 }
 
+export async function deleteReadablePageFromDrive(
+  pageNumber: number,
+  entryDate: string,
+  readableDriveFileId?: string
+): Promise<void> {
+  if (readableDriveFileId) {
+    await deleteDriveFile(readableDriveFileId).catch(() => {});
+  }
+  const session = await getValidGoogleSession();
+  if (!session) return;
+  const { readableFolderId } = await ensureDiaryFolders(session.accessToken);
+  const padNum = String(pageNumber).padStart(3, '0');
+  const filename = `Page-${padNum} (${entryDate}).txt`;
+  const matching = await listFilesInFolder(session.accessToken, readableFolderId, filename);
+  for (const file of matching) {
+    await deleteDriveFile(file.id).catch(() => {});
+  }
+}
+
 export async function burnBookInGoogleDrive(
   pages: DiaryPageData[],
   voiceNotes: VoiceNoteMeta[]
 ): Promise<void> {
   const session = await getValidGoogleSession();
   if (!session) return;
-  const { diaryFolderId } = await ensureDiaryFolders(session.accessToken);
-  const existingFile = await findFileInDrive(
-    session.accessToken,
-    DRIVE_BOOK_FILENAME,
-    diaryFolderId
-  );
-  if (existingFile) {
-    await deleteDriveFile(existingFile.id);
+  const { diaryFolderId, voiceFolderId, photosFolderId, readableFolderId } =
+    await ensureDiaryFolders(session.accessToken);
+
+  const folderDeletes = await Promise.all([
+    listFilesInFolder(session.accessToken, diaryFolderId, DRIVE_BOOK_FILENAME).catch(() => []),
+    listFilesInFolder(session.accessToken, readableFolderId).catch(() => []),
+    listFilesInFolder(session.accessToken, photosFolderId).catch(() => []),
+    listFilesInFolder(session.accessToken, voiceFolderId).catch(() => []),
+  ]);
+  const idsToDelete = new Set<string>();
+  for (const group of folderDeletes) {
+    for (const f of group) idsToDelete.add(f.id);
   }
   for (const p of pages) {
-    if (p.readableDriveFileId) {
-      await deleteDriveFile(p.readableDriveFileId);
-    }
+    if (p.readableDriveFileId) idsToDelete.add(p.readableDriveFileId);
     for (const img of p.images ?? []) {
-      if (img.driveFileId) {
-        await deleteDriveFile(img.driveFileId);
-      }
+      if (img.driveFileId) idsToDelete.add(img.driveFileId);
     }
   }
   for (const vn of voiceNotes) {
-    if (vn.driveFileId) {
-      await deleteDriveFile(vn.driveFileId);
-    }
+    if (vn.driveFileId) idsToDelete.add(vn.driveFileId);
+  }
+  for (const id of idsToDelete) {
+    await deleteDriveFile(id).catch(() => {});
   }
   saveReadableStamps({});
 }

@@ -207,4 +207,34 @@ describe('Google Drive mergeBookPayloads', () => {
     expect(deduped).toHaveLength(2);
     expect(deduped[1].id).toBe('p-2-real');
   });
+
+  it('does not resurrect shifted pages at their old pageNumber after burning a page', () => {
+    const localAfterBurn = {
+      meta: { ...baseMeta, deletedPageIds: ['p-2'], updatedAt: '2026-12-14T12:00:00Z' },
+      entries: [],
+      pages: [
+        makePage(1, 'Page 1', '2026-12-14T09:00:00Z'),
+        { ...makePage(3, 'Originally page 3, now page 2', '2026-12-14T12:00:00Z'), id: 'p-3', pageNumber: 2 },
+      ],
+      voiceNotes: [],
+    };
+    const remoteBeforeBurn: DriveBookPayload = {
+      schemaVersion: 1,
+      meta: { ...baseMeta, updatedAt: '2026-12-14T09:00:00Z' },
+      entries: [],
+      pages: [
+        makePage(1, 'Page 1', '2026-12-14T09:00:00Z'),
+        makePage(2, 'Burned page 2', '2026-12-14T09:00:00Z'),
+        makePage(3, 'Originally page 3, now page 2', '2026-12-14T09:00:00Z'),
+      ],
+      voiceNotes: [],
+      updatedAt: '2026-12-14T09:00:00Z',
+    };
+
+    const merged = mergeBookPayloads(localAfterBurn, remoteBeforeBurn);
+    expect(merged.pages.map((p) => ({ id: p.id, num: p.pageNumber }))).toEqual([
+      { id: 'p-1', num: 1 },
+      { id: 'p-3', num: 2 },
+    ]);
+  });
 });

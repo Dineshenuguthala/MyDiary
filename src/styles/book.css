@@ -1997,6 +1997,17 @@ body,
   color: #5c3c27;
 }
 
+.burn-password-error {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(154, 34, 42, 0.12);
+  border: 1px solid rgba(154, 34, 42, 0.35);
+  color: #7d171e;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .drive-setup-hint {
   margin: 0;
   font-size: 13px;
