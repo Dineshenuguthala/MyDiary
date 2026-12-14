@@ -31,6 +31,7 @@ interface DeskTrayProps {
   interimSpeech: string;
   callError: string | null;
   activePageNumber: number;
+  isPortrait: boolean;
   leftPageNumber: number;
   rightPageNumber: number;
   stoppedAtPage: number;
@@ -69,6 +70,7 @@ export function DeskTray({
   interimSpeech,
   callError,
   activePageNumber,
+  isPortrait,
   leftPageNumber,
   rightPageNumber,
   stoppedAtPage,
@@ -156,7 +158,7 @@ export function DeskTray({
             title="Previous spread"
           >
             <ChevronLeft size={15} />
-            <span>Prev</span>
+            <span className="desk-btn-label">Prev</span>
           </button>
 
           <div className="page-indicator-wrap">
@@ -169,7 +171,9 @@ export function DeskTray({
               }}
               title="Click to jump to a specific page"
             >
-              Page {leftPageNumber} / Page {rightPageNumber}{' '}
+              {isPortrait
+                ? `Page ${leftPageNumber}`
+                : `Page ${leftPageNumber} / ${rightPageNumber}`}{' '}
               <span className="page-total-muted">of {totalPages}</span>
             </button>
 
@@ -197,7 +201,7 @@ export function DeskTray({
             disabled={rightPageNumber >= totalPages}
             title="Next spread"
           >
-            <span>Next</span>
+            <span className="desk-btn-label">Next</span>
             <ChevronRight size={15} />
           </button>
         </nav>
@@ -210,7 +214,7 @@ export function DeskTray({
             title={`Reading ribbon: you stopped at Page ${stoppedAtPage}. Click to jump back.`}
           >
             <span className="ribbon-swatch" aria-hidden="true" />
-            <span>Stopped: p.{stoppedAtPage}</span>
+            <span>p.{stoppedAtPage}</span>
           </button>
 
           <button
@@ -220,7 +224,7 @@ export function DeskTray({
             title="Jump to today's entry (or open a new page for today)"
           >
             <CalendarCheck size={14} />
-            <span>Today</span>
+            <span className="desk-btn-label">Today</span>
           </button>
 
           <button
@@ -230,7 +234,7 @@ export function DeskTray({
             title="Search past entries & bookmarks"
           >
             <Search size={14} />
-            <span>Index</span>
+            <span className="desk-btn-label">Index</span>
             {bookmarkCount > 0 && (
               <span className="bookmark-pill" title={`${bookmarkCount} bookmarked page(s)`}>
                 <Bookmark size={10} fill="currentColor" />
@@ -250,7 +254,7 @@ export function DeskTray({
             }
           >
             <Cloud size={14} />
-            <span>
+            <span className="desk-btn-label">
               {syncStatus === 'syncing'
                 ? 'Syncing...'
                 : googleEmail
@@ -268,7 +272,7 @@ export function DeskTray({
             title="Clasp and close the diary"
           >
             <BookLock size={14} />
-            <span>Close</span>
+            <span className="desk-btn-label">Close</span>
           </button>
         </div>
       </header>

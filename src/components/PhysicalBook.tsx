@@ -40,9 +40,10 @@ export interface PhysicalBookHandle {
 
 interface PhysicalBookProps {
   pages: DiaryPageData[];
-  currentSpreadIndex: number; // 0-based page index of left page (0, 2, 4...)
+  currentSpreadIndex: number; // 0-based page index of left/active page
   activePageNumber: number;
   stoppedAtPage: number;
+  isPortrait: boolean;
   inkColor: InkColor;
   scriptMode: ScriptMode;
   writingMode: WritingMode;
@@ -82,6 +83,7 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
       currentSpreadIndex,
       activePageNumber,
       stoppedAtPage,
+      isPortrait,
       inkColor,
       scriptMode,
       writingMode,
@@ -202,7 +204,7 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
         minHeight: BOOK_METRICS.pageHeight,
         maxHeight: BOOK_METRICS.pageHeight,
         showCover: false,
-        usePortrait: false,
+        usePortrait: isPortrait,
         startPage: currentSpreadRef.current,
         drawShadow: true,
         maxShadowOpacity: 0.48,
@@ -234,8 +236,12 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
       }
 
       pageFlip.on('flip', (evt: { data: number }) => {
-        const leftIdx = evt.data % 2 === 0 ? evt.data : evt.data - 1;
-        onSpreadChangeRef.current(Math.max(0, leftIdx));
+        const nextIdx = isPortrait
+          ? evt.data
+          : evt.data % 2 === 0
+            ? evt.data
+            : evt.data - 1;
+        onSpreadChangeRef.current(Math.max(0, nextIdx));
 
         const pending = pendingFocusRef.current;
         if (pending) {
@@ -305,7 +311,11 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
           const pf = pageFlipRef.current;
           if (!pf) return;
           const clampedPage = Math.max(1, Math.min(pageNumber, pages.length));
-          const targetSpreadStart = clampedPage % 2 === 1 ? clampedPage - 1 : clampedPage - 2;
+          const targetSpreadStart = isPortrait
+            ? clampedPage - 1
+            : clampedPage % 2 === 1
+              ? clampedPage - 1
+              : clampedPage - 2;
           const currentIdx = pf.getCurrentPageIndex();
           if (targetSpreadStart === currentIdx) return;
 
@@ -319,7 +329,11 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
         focusPage(pageNumber: number, blockIndex = 0, inlineOffset = 0) {
           const pf = pageFlipRef.current;
           const targetIdx = pageNumber - 1;
-          const targetSpreadStart = pageNumber % 2 === 1 ? pageNumber - 1 : pageNumber - 2;
+          const targetSpreadStart = isPortrait
+            ? targetIdx
+            : pageNumber % 2 === 1
+              ? pageNumber - 1
+              : pageNumber - 2;
 
           if (pf && pf.getCurrentPageIndex() !== targetSpreadStart) {
             pendingFocusRef.current = { pageNumber, blockIndex, inlineOffset };
@@ -336,7 +350,11 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
         },
         focusPageEnd(pageNumber: number) {
           const pf = pageFlipRef.current;
-          const targetSpreadStart = pageNumber % 2 === 1 ? pageNumber - 1 : pageNumber - 2;
+          const targetSpreadStart = isPortrait
+            ? pageNumber - 1
+            : pageNumber % 2 === 1
+              ? pageNumber - 1
+              : pageNumber - 2;
 
           if (pf && pf.getCurrentPageIndex() !== targetSpreadStart) {
             pendingFocusRef.current = { pageNumber, toEnd: true };
@@ -354,7 +372,7 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
           editorHandlesRef.current.get(pageNumber)?.syncExternalContent(content);
         },
       }),
-      [applyPendingFocusOrDirect, pages.length]
+      [applyPendingFocusOrDirect, isPortrait, pages.length]
     );
 
     const handleCursorMove = useCallback(
@@ -374,14 +392,18 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
         const x = (info.clientX - rect.left) / s;
         const y = (info.clientY - rect.top) / s;
 
+        const maxQuillX = isPortrait
+          ? BOOK_METRICS.pageWidth - 20
+          : BOOK_METRICS.pageWidth * 2 - 20;
+
         setQuillCursor((prev) => ({
-          x: Math.max(24, Math.min(BOOK_METRICS.pageWidth * 2 - 20, x)),
+          x: Math.max(24, Math.min(maxQuillX, x)),
           y: Math.max(40, Math.min(BOOK_METRICS.pageHeight - 36, y)),
           active: true,
           strokeTick: info.typed ? prev.strokeTick + 1 : prev.strokeTick,
         }));
       },
-      [setQuillCursor]
+      [isPortrait, setQuillCursor]
     );
 
     const handleCornerFlip = useCallback((direction: 'prev' | 'next', corner: 'top' | 'bottom') => {
@@ -401,7 +423,7 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
 
     return (
       <div
-        className="leather-book-outer"
+        className={`leather-book-outer ${isPortrait ? 'is-portrait-book' : ''}`}
         style={{
           transform: `scale(${bookScale})`,
         }}
@@ -415,11 +437,13 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
           <div className="brass-corner brass-br" aria-hidden="true" />
 
           {/* Thick visible layered paper edges left & right */}
-          <div
-            className="paper-stack-edge paper-stack-left"
-            style={{ width: `${leftThickness}px` }}
-            aria-hidden="true"
-          />
+          {!isPortrait && (
+            <div
+              className="paper-stack-edge paper-stack-left"
+              style={{ width: `${leftThickness}px` }}
+              aria-hidden="true"
+            />
+          )}
           <div
             className="paper-stack-edge paper-stack-right"
             style={{ width: `${rightThickness}px` }}
@@ -427,9 +451,11 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
           />
 
           {/* Central book binding spine shadow & stitched seam */}
-          <div className="book-central-spine" aria-hidden="true">
-            <div className="spine-gutter-glow" />
-          </div>
+          {!isPortrait && (
+            <div className="book-central-spine" aria-hidden="true">
+              <div className="spine-gutter-glow" />
+            </div>
+          )}
 
           {/* Open two-page spread stage */}
           <div ref={spreadViewportRef} className="book-spread-stage">

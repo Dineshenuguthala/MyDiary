@@ -43,6 +43,7 @@ body,
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1408,19 +1409,90 @@ body,
   }
 }
 
-/* Responsive adjustments for smaller screens */
-@media (max-width: 760px) {
+/* Portrait Single-Page Mobile Book Frame (keeps 520x700 page metrics identical) */
+.leather-book-outer.is-portrait-book .leather-cover-board {
+  width: 576px;
+  height: 748px;
+  padding: 24px 28px;
+}
+
+.leather-book-outer.is-portrait-book .paper-stack-right {
+  left: calc(100% - 28px);
+}
+
+.leather-book-outer.is-portrait-book .book-spread-stage,
+.leather-book-outer.is-portrait-book .stf-host-mount,
+.leather-book-outer.is-portrait-book .stf-book-root {
+  width: 520px;
+}
+
+.leather-book-outer.is-portrait-book .burn-overlay.burn-target-book,
+.leather-book-outer.is-portrait-book .burn-overlay.burn-target-left-page,
+.leather-book-outer.is-portrait-book .burn-overlay.burn-target-right-page {
+  left: 0;
+  width: 520px;
+}
+
+/* Mobile-native compact controls so the leather diary dominates the screen */
+@media (max-width: 780px) {
   .desk-brand {
     display: none;
   }
   .desk-top-bar {
-    height: auto;
-    padding: 6px 10px;
-    flex-wrap: wrap;
-    justify-content: center;
+    width: calc(100vw - 12px);
+    height: 40px;
+    margin-top: 6px;
+    padding: 0 6px;
+    gap: 4px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
   }
+  .desk-btn-label {
+    display: none;
+  }
+  .brass-btn {
+    padding: 5px 8px;
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+  .page-indicator-btn {
+    padding: 4px 8px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .book-nav-cluster,
+  .desk-action-cluster {
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .desk-bottom-tray {
+    width: calc(100vw - 12px);
+    margin-bottom: 6px;
+    padding: 5px 10px;
+    gap: 8px;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .desk-bottom-tray::-webkit-scrollbar {
+    display: none;
+  }
+  .tray-label,
   .ink-bottle-name {
     display: none;
+  }
+  .inkwell-group,
+  .mode-group {
+    flex-shrink: 0;
+    gap: 6px;
+  }
+  .tray-tool-btn,
+  .voice-record-btn {
+    padding: 5px 8px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 }
 

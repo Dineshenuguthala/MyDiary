@@ -5,8 +5,10 @@ import {
   connectGoogleDrive,
   getGoogleClientId,
   getStoredGoogleSession,
+  isServerOAuthConfigured,
   saveGoogleClientId,
   signOutGoogleDrive,
+  startServerGoogleLogin,
 } from '../lib/googleDrive';
 import {
   clearSupabaseConfig,
@@ -69,6 +71,7 @@ export function CloudSyncModal({
   if (!open) return null;
 
   const activeDriveEmail = googleEmail ?? getStoredGoogleSession()?.email ?? null;
+  const serverOAuth = isServerOAuthConfigured();
 
   const handleSaveGoogleClient = (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +82,10 @@ export function CloudSyncModal({
   };
 
   const handleConnectGoogle = async () => {
+    if (serverOAuth) {
+      startServerGoogleLogin();
+      return;
+    }
     setBusy(true);
     setStatusMsg(null);
     try {
@@ -93,7 +100,7 @@ export function CloudSyncModal({
   };
 
   const handleDisconnectGoogle = async () => {
-    signOutGoogleDrive();
+    await signOutGoogleDrive();
     await onGoogleConnected(null);
     setStatusMsg('Disconnected Google Drive. Local copy remains saved in your browser.');
   };
@@ -216,11 +223,14 @@ export function CloudSyncModal({
               folder <strong>Vellum &amp; Quill Diary</strong>.
             </p>
 
-            {!hasClientId ? (
+            {!serverOAuth && !hasClientId ? (
               <form className="cloud-form" onSubmit={handleSaveGoogleClient}>
                 <p className="drive-setup-hint">
-                  Paste your Google OAuth Web Client ID (with{' '}
-                  <code>{window.location.origin}</code> added to Authorized JavaScript origins):
+                  Paste your Google OAuth Web Client ID once for this browser (with{' '}
+                  <code>{window.location.origin}</code> in Authorized JavaScript origins). On
+                  Vercel, set <code>GOOGLE_CLIENT_ID</code> &amp;{' '}
+                  <code>GOOGLE_CLIENT_SECRET</code> in Environment Variables and redeploy for
+                  1-click permanent Google login.
                 </p>
                 <label>
                   Google OAuth Client ID
@@ -238,7 +248,11 @@ export function CloudSyncModal({
               </form>
             ) : !activeDriveEmail ? (
               <div className="cloud-connected-card">
-                <p>Ready to link your Google Drive account.</p>
+                <p>
+                  {serverOAuth
+                    ? 'Sign in once with Google to stay permanently connected to your Google Drive.'
+                    : 'Ready to link your Google Drive account.'}
+                </p>
                 <div className="cloud-btn-row">
                   <button
                     type="button"
@@ -247,9 +261,15 @@ export function CloudSyncModal({
                     disabled={busy}
                   >
                     <HardDrive size={14} />
-                    <span>{busy ? 'Connecting...' : 'Connect Gmail & Google Drive'}</span>
+                    <span>
+                      {busy
+                        ? 'Connecting...'
+                        : serverOAuth
+                          ? 'Sign in with Google'
+                          : 'Connect Gmail & Google Drive'}
+                    </span>
                   </button>
-                  {!import.meta.env.VITE_GOOGLE_CLIENT_ID && (
+                  {!serverOAuth && !import.meta.env.VITE_GOOGLE_CLIENT_ID && (
                     <button
                       type="button"
                       className="link-btn subtle"

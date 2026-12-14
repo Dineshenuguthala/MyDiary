@@ -41,15 +41,83 @@ interface DriveFileMeta {
 }
 
 let gisLoadPromise: Promise<void> | null = null;
+let serverOAuthConfigured: boolean | null = null;
+
+export function isServerOAuthConfigured(): boolean {
+  return serverOAuthConfigured === true;
+}
+
+export function startServerGoogleLogin(): void {
+  window.location.href = '/api/auth/login';
+}
+
+export async function restoreServerGoogleSession(): Promise<{
+  serverConfigured: boolean;
+  session: GoogleSession | null;
+}> {
+  try {
+    const res = await fetch('/api/auth/session', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      serverOAuthConfigured = false;
+      return { serverConfigured: false, session: null };
+    }
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      serverOAuthConfigured = false;
+      return { serverConfigured: false, session: null };
+    }
+    const data = (await res.json()) as {
+      configured?: boolean;
+      authenticated?: boolean;
+      accessToken?: string;
+      email?: string;
+      name?: string;
+      expiresAt?: number;
+    };
+    serverOAuthConfigured = Boolean(data.configured);
+    if (data.configured && data.authenticated && data.accessToken) {
+      const session: GoogleSession = {
+        accessToken: data.accessToken,
+        email: data.email || 'Google Account',
+        name: data.name || data.email || 'Diary Owner',
+        expiresAt: data.expiresAt || Date.now() + 3600_000,
+      };
+      saveGoogleSession(session);
+      return { serverConfigured: true, session };
+    }
+    if (data.configured && !data.authenticated) {
+      saveGoogleSession(null);
+    }
+    return { serverConfigured: Boolean(data.configured), session: null };
+  } catch {
+    serverOAuthConfigured = false;
+    return { serverConfigured: false, session: null };
+  }
+}
+
+export async function getValidGoogleSession(): Promise<GoogleSession | null> {
+  const existing = getStoredGoogleSession();
+  if (existing) return existing;
+
+  if (serverOAuthConfigured !== false) {
+    const restored = await restoreServerGoogleSession();
+    if (restored.session) return restored.session;
+  }
+  return null;
+}
 
 export function getGoogleClientId(): string | null {
-  const envId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+  const rawEnv = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+  const envId = rawEnv?.trim().replace(/^["']|["']$/g, '');
   if (envId && !envId.includes('your-google-oauth-client-id')) {
-    return envId.trim();
+    return envId;
   }
   try {
     const saved = localStorage.getItem(GOOGLE_CLIENT_ID_KEY);
-    return saved ? saved.trim() : null;
+    return saved ? saved.trim().replace(/^["']|["']$/g, '') : null;
   } catch {
     return null;
   }
@@ -89,9 +157,17 @@ function saveGoogleSession(session: GoogleSession | null): void {
   }
 }
 
-export function signOutGoogleDrive(): void {
+export async function signOutGoogleDrive(): Promise<void> {
   const existing = getStoredGoogleSession();
   saveGoogleSession(null);
+  if (serverOAuthConfigured) {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // Ignore network logout errors
+    }
+    return;
+  }
   const g = (window as any).google;
   if (existing?.accessToken && g?.accounts?.oauth2?.revoke) {
     try {
@@ -545,7 +621,7 @@ export async function syncWithGoogleDrive(
   email: string;
   folderId: string;
 }> {
-  const session = getStoredGoogleSession();
+  const session = await getValidGoogleSession();
   if (!session) {
     throw new Error('Google Drive is not connected.');
   }
@@ -661,7 +737,7 @@ export async function syncWithGoogleDrive(
 }
 
 export async function downloadDriveImageAsDataUrl(driveFileId: string): Promise<string | null> {
-  const session = getStoredGoogleSession();
+  const session = await getValidGoogleSession();
   if (!session) return null;
   const res = await driveFetch(
     `https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
@@ -678,7 +754,7 @@ export async function downloadDriveImageAsDataUrl(driveFileId: string): Promise<
 }
 
 export async function downloadVoiceFromGoogleDrive(driveFileId: string): Promise<Blob | null> {
-  const session = getStoredGoogleSession();
+  const session = await getValidGoogleSession();
   if (!session) return null;
   const res = await driveFetch(
     `https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
@@ -689,7 +765,7 @@ export async function downloadVoiceFromGoogleDrive(driveFileId: string): Promise
 }
 
 export async function deleteDriveFile(driveFileId: string): Promise<void> {
-  const session = getStoredGoogleSession();
+  const session = await getValidGoogleSession();
   if (!session) return;
   await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}`, session.accessToken, {
     method: 'DELETE',
@@ -700,7 +776,7 @@ export async function burnBookInGoogleDrive(
   pages: DiaryPageData[],
   voiceNotes: VoiceNoteMeta[]
 ): Promise<void> {
-  const session = getStoredGoogleSession();
+  const session = await getValidGoogleSession();
   if (!session) return;
   const { diaryFolderId } = await ensureDiaryFolders(session.accessToken);
   const existingFile = await findFileInDrive(

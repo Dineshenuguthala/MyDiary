@@ -30,6 +30,10 @@ import {
   burnBookInGoogleDrive,
   deleteDriveFile,
   getStoredGoogleSession,
+  getValidGoogleSession,
+  isServerOAuthConfigured,
+  restoreServerGoogleSession,
+  startServerGoogleLogin,
   syncWithGoogleDrive,
   type DriveBookPayload,
 } from './lib/googleDrive';
@@ -64,13 +68,29 @@ import type {
   WritingMode,
 } from './types/diary';
 
-function computeBookScale(): number {
+function computeResponsiveLayout(): {
+  isPortrait: boolean;
+  closedScale: number;
+  openScale: number;
+} {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
-  const availW = Math.max(320, vw - 40);
-  const availH = Math.max(320, vh - 146);
-  const s = Math.min(availW / 1116, availH / 748);
-  return Math.max(0.28, Math.min(1.12, Number(s.toFixed(3))));
+  const isPortrait = vw < 780;
+
+  const closedScale = Math.max(
+    0.44,
+    Math.min(1.08, Math.min((vw - 24) / 576, (vh - 90) / 768))
+  );
+
+  const openScale = isPortrait
+    ? Math.max(0.42, Math.min(1.06, Math.min((vw - 14) / 578, (vh - 120) / 748)))
+    : Math.max(0.35, Math.min(1.12, Math.min((vw - 40) / 1116, (vh - 146) / 748)));
+
+  return {
+    isPortrait,
+    closedScale: Number(closedScale.toFixed(3)),
+    openScale: Number(openScale.toFixed(3)),
+  };
 }
 
 export function App() {
@@ -92,7 +112,7 @@ export function App() {
   const [googleEmail, setGoogleEmail] = useState<string | null>(
     () => getStoredGoogleSession()?.email ?? null
   );
-  const [bookScale, setBookScale] = useState(computeBookScale);
+  const [layout, setLayout] = useState(computeResponsiveLayout);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [cloudOpen, setCloudOpen] = useState(false);
@@ -125,7 +145,7 @@ export function App() {
 
   // Responsive viewport scaling while preserving fixed logical page size
   useEffect(() => {
-    const onResize = () => setBookScale(computeBookScale());
+    const onResize = () => setLayout(computeResponsiveLayout());
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -133,7 +153,7 @@ export function App() {
   const runCloudSync = useCallback(async (forceDriveOverwrite = false, throwOnError = false) => {
     if (!metaRef.current) return;
 
-    const driveSession = getStoredGoogleSession();
+    const driveSession = await getValidGoogleSession();
     const supabase = getSupabaseClient();
     const supaSession = supabase ? (await supabase.auth.getSession()).data.session : null;
 
@@ -222,8 +242,25 @@ export function App() {
       setActivePageNumber(savedPage);
       setLoaded(true);
 
-      // Sync with Google Drive or Supabase if a session is already active
-      const driveSession = getStoredGoogleSession();
+      // Check URL callback status after /api/auth/callback redirect
+      const params = new URLSearchParams(window.location.search);
+      const authStatus = params.get('drive_auth');
+      const authReason = params.get('reason');
+      if (authStatus) {
+        window.history.replaceState({}, '', window.location.pathname);
+        if (authStatus === 'error' && active) {
+          setSyncError(
+            authReason
+              ? `Google sign-in failed (${authReason}).`
+              : 'Google sign-in failed.'
+          );
+          setSyncStatus('error');
+        }
+      }
+
+      // Restore server-backed Google session (auto-refreshes encrypted HttpOnly cookie)
+      const serverState = await restoreServerGoogleSession();
+      const driveSession = serverState.session ?? getStoredGoogleSession();
       const supabase = getSupabaseClient();
       const supaSession = supabase ? (await supabase.auth.getSession()).data.session : null;
 
@@ -309,15 +346,19 @@ export function App() {
   );
 
   const handleSpreadChange = useCallback(
-    (leftPageIndex: number) => {
-      setCurrentSpreadIndex(leftPageIndex);
-      const newLeftPageNum = leftPageIndex + 1;
+    (pageOrLeftIndex: number) => {
+      setCurrentSpreadIndex(pageOrLeftIndex);
+      const newPageNum = pageOrLeftIndex + 1;
       setActivePageNumber((prev) =>
-        prev === newLeftPageNum || prev === newLeftPageNum + 1 ? prev : newLeftPageNum
+        layout.isPortrait
+          ? newPageNum
+          : prev === newPageNum || prev === newPageNum + 1
+            ? prev
+            : newPageNum
       );
-      updateMeta((m) => ({ ...m, lastPageNumber: newLeftPageNum }));
+      updateMeta((m) => ({ ...m, lastPageNumber: newPageNum }));
     },
-    [updateMeta]
+    [layout.isPortrait, updateMeta]
   );
 
   const handleFocusPage = useCallback(
@@ -972,7 +1013,9 @@ export function App() {
 
   const bookmarkCount = useMemo(() => pages.filter((p) => p.bookmarked).length, [pages]);
   const leftPageNum = currentSpreadIndex + 1;
-  const rightPageNum = Math.min(pages.length, currentSpreadIndex + 2);
+  const rightPageNum = layout.isPortrait
+    ? leftPageNum
+    : Math.min(pages.length, currentSpreadIndex + 2);
   const stoppedPage = Math.max(
     1,
     Math.min(meta?.stoppedAtPage ?? meta?.lastPageNumber ?? 1, pages.length || 1)
@@ -987,11 +1030,15 @@ export function App() {
       1,
       Math.min(metaRef.current?.stoppedAtPage ?? metaRef.current?.lastPageNumber ?? 1, pagesRef.current.length)
     );
-    const targetSpread = targetPage % 2 === 1 ? targetPage - 1 : targetPage - 2;
+    const targetSpread = layout.isPortrait
+      ? targetPage - 1
+      : targetPage % 2 === 1
+        ? targetPage - 1
+        : targetPage - 2;
     setCurrentSpreadIndex(Math.max(0, targetSpread));
     setActivePageNumber(targetPage);
     setIsBookOpen(true);
-  }, []);
+  }, [layout.isPortrait]);
 
   // Pre-warm open-book chunks quietly after closed cover renders
   useEffect(() => {
@@ -1024,19 +1071,31 @@ export function App() {
             <button
               type="button"
               className={`brass-btn sync-pill sync-${syncStatus}`}
-              onClick={() => setCloudOpen(true)}
+              onClick={() => {
+                if (!googleEmail && isServerOAuthConfigured()) {
+                  startServerGoogleLogin();
+                } else {
+                  setCloudOpen(true);
+                }
+              }}
               title={
                 googleEmail
                   ? `Synced with Google Drive (${googleEmail})`
-                  : 'Connect Google Drive (Gmail) or cloud sync'
+                  : isServerOAuthConfigured()
+                    ? 'Sign in once with Google to keep Drive connected'
+                    : 'Connect Google Drive (Gmail) or cloud sync'
               }
             >
               <span>
                 {googleEmail
                   ? `Drive: ${googleEmail}`
-                  : syncStatus === 'synced'
-                    ? 'Synced'
-                    : 'Connect Google Drive'}
+                  : syncStatus === 'syncing'
+                    ? 'Syncing Drive...'
+                    : syncStatus === 'synced'
+                      ? 'Synced'
+                      : isServerOAuthConfigured()
+                        ? 'Sign in with Google'
+                        : 'Connect Google Drive'}
               </span>
             </button>
           </div>
@@ -1047,7 +1106,7 @@ export function App() {
               stoppedAtPage={stoppedPage}
               totalPages={pages.length}
               lastEntryDate={lastEntryDate}
-              bookScale={bookScale}
+              bookScale={layout.closedScale}
               onOpened={handleOpenBookFromCover}
             />
           </main>
@@ -1073,6 +1132,7 @@ export function App() {
             interimSpeech={voiceCall.interimText}
             callError={voiceCall.error}
             activePageNumber={activePageNumber}
+            isPortrait={layout.isPortrait}
             leftPageNumber={leftPageNum}
             rightPageNumber={rightPageNum}
             stoppedAtPage={stoppedPage}
@@ -1106,21 +1166,23 @@ export function App() {
 
           <main className="desk-book-stage is-book-just-opened">
             <PhysicalBook
+              key={layout.isPortrait ? 'portrait-book' : 'spread-book'}
               ref={bookRef}
               pages={pages}
               currentSpreadIndex={currentSpreadIndex}
               activePageNumber={activePageNumber}
               stoppedAtPage={stoppedPage}
+              isPortrait={layout.isPortrait}
               inkColor={meta.activeInkColor}
               scriptMode={(meta.scriptMode ?? 'english') as ScriptMode}
               writingMode={writingMode}
               nibSize={nibSize}
-              showQuill={meta.showQuill}
+              showQuill={meta.showQuill && !layout.isPortrait}
               isDippingInk={isDippingInk}
               burnTarget={pendingBurn?.target ?? null}
               voiceNotes={voiceNotes}
               playingNoteId={playingNoteId}
-              bookScale={bookScale}
+              bookScale={layout.openScale}
               onSpreadChange={handleSpreadChange}
               onChangeContent={handleChangeContent}
               onOverflow={handleOverflow}
