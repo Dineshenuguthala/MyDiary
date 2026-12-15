@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { JSONContent } from '@tiptap/react';
 import type { BurnTarget } from './components/BurnOverlay';
 import { ClosedDiaryCover } from './components/ClosedDiaryCover';
+import { DiaryLockModal } from './components/DiaryLockModal';
 import type { PhysicalBookHandle } from './components/PhysicalBook';
 import { useVoiceDictation } from './hooks/useVoiceDictation';
 
@@ -13,9 +14,6 @@ const CloudSyncModal = lazy(() =>
 );
 const DeskTray = lazy(() =>
   import('./components/DeskTray').then((m) => ({ default: m.DeskTray }))
-);
-const DiaryLockModal = lazy(() =>
-  import('./components/DiaryLockModal').then((m) => ({ default: m.DiaryLockModal }))
 );
 const PhysicalBook = lazy(() =>
   import('./components/PhysicalBook').then((m) => ({ default: m.PhysicalBook }))
@@ -160,7 +158,7 @@ export function App() {
   const [loaded, setLoaded] = useState(false);
   const [isBookOpen, setIsBookOpen] = useState(false);
   const [isUnlocked, setIsUnlocked] = useState(false);
-  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(true);
   const [unlockTrigger, setUnlockTrigger] = useState(0);
   const [meta, setMeta] = useState<DiaryMetadata | null>(null);
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
@@ -1514,38 +1512,40 @@ export function App() {
 
       {!isBookOpen ? (
         <>
-          <div className="closed-desk-topbar">
-            <button
-              type="button"
-              className={`brass-btn sync-pill sync-${syncStatus}`}
-              onClick={() => {
-                if (!googleEmail && isServerOAuthConfigured()) {
-                  startServerGoogleLogin();
-                } else {
-                  setCloudOpen(true);
+          {isUnlocked && (
+            <div className="closed-desk-topbar">
+              <button
+                type="button"
+                className={`brass-btn sync-pill sync-${syncStatus}`}
+                onClick={() => {
+                  if (!googleEmail && isServerOAuthConfigured()) {
+                    startServerGoogleLogin();
+                  } else {
+                    setCloudOpen(true);
+                  }
+                }}
+                title={
+                  googleEmail
+                    ? `Synced with Google Drive (${googleEmail})`
+                    : isServerOAuthConfigured()
+                      ? 'Sign in once with Google to keep Drive connected'
+                      : 'Connect Google Drive (Gmail) or cloud sync'
                 }
-              }}
-              title={
-                googleEmail
-                  ? `Synced with Google Drive (${googleEmail})`
-                  : isServerOAuthConfigured()
-                    ? 'Sign in once with Google to keep Drive connected'
-                    : 'Connect Google Drive (Gmail) or cloud sync'
-              }
-            >
-              <span>
-                {googleEmail
-                  ? `Drive: ${googleEmail}`
-                  : syncStatus === 'syncing'
-                    ? 'Syncing Drive...'
-                    : syncStatus === 'synced'
-                      ? 'Synced'
-                      : isServerOAuthConfigured()
-                        ? 'Sign in with Google'
-                        : 'Connect Google Drive'}
-              </span>
-            </button>
-          </div>
+              >
+                <span>
+                  {googleEmail
+                    ? `Drive: ${googleEmail}`
+                    : syncStatus === 'syncing'
+                      ? 'Syncing Drive...'
+                      : syncStatus === 'synced'
+                        ? 'Synced'
+                        : isServerOAuthConfigured()
+                          ? 'Sign in with Google'
+                          : 'Connect Google Drive'}
+                </span>
+              </button>
+            </div>
+          )}
 
           <main className="desk-book-stage">
             <ClosedDiaryCover

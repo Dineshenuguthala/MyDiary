@@ -75,10 +75,12 @@ export function ClosedDiaryCover({
         <div className="closed-page-block-right" aria-hidden="true" />
         <div className="closed-page-block-bottom" aria-hidden="true" />
 
-        {/* Peeking crimson silk reading ribbon tail showing where you stopped */}
-        <div className="closed-ribbon-tail" aria-hidden="true">
-          <span>p.{stoppedAtPage}</span>
-        </div>
+        {/* Peeking crimson silk reading ribbon tail (hidden while locked) */}
+        {!locked && (
+          <div className="closed-ribbon-tail" aria-hidden="true">
+            <span>p.{stoppedAtPage}</span>
+          </div>
+        )}
 
         {/* Front Hardbound Leather Cover (rotates open in 3D on click) */}
         <div className="closed-front-cover">
@@ -198,13 +200,23 @@ export function ClosedDiaryCover({
               <div className="cover-plate-divider">
                 <Feather size={13} />
               </div>
-              <div className="cover-plate-meta">
-                <span>Stopped at Page {stoppedAtPage}</span>
-                <span>•</span>
-                <span>{totalPages} Leaves</span>
-              </div>
-              {lastEntryDate && (
-                <div className="cover-plate-date">Last Entry: {formatShortDate(lastEntryDate)}</div>
+              {locked ? (
+                <div className="cover-plate-meta">
+                  <span>Locked • Enter PIN to open</span>
+                </div>
+              ) : (
+                <>
+                  <div className="cover-plate-meta">
+                    <span>Stopped at Page {stoppedAtPage}</span>
+                    <span>•</span>
+                    <span>{totalPages} Leaves</span>
+                  </div>
+                  {lastEntryDate && (
+                    <div className="cover-plate-date">
+                      Last Entry: {formatShortDate(lastEntryDate)}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
