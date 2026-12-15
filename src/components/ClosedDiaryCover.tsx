@@ -27,6 +27,11 @@ export function ClosedDiaryCover({
 }: ClosedDiaryCoverProps) {
   const [isOpening, setIsOpening] = useState(false);
   const prevUnlockTriggerRef = useRef(unlockTrigger);
+  const onOpenedRef = useRef(onOpened);
+
+  useEffect(() => {
+    onOpenedRef.current = onOpened;
+  }, [onOpened]);
 
   useEffect(() => {
     if (unlockTrigger <= prevUnlockTriggerRef.current) {
@@ -36,10 +41,10 @@ export function ClosedDiaryCover({
     prevUnlockTriggerRef.current = unlockTrigger;
     setIsOpening(true);
     const id = window.setTimeout(() => {
-      onOpened();
+      onOpenedRef.current();
     }, 640);
     return () => window.clearTimeout(id);
-  }, [unlockTrigger, onOpened]);
+  }, [unlockTrigger]);
 
   const handleOpenClick = () => {
     if (isOpening) return;

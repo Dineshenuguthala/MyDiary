@@ -158,7 +158,7 @@ export function App() {
   const [loaded, setLoaded] = useState(false);
   const [isBookOpen, setIsBookOpen] = useState(false);
   const [isUnlocked, setIsUnlocked] = useState(false);
-  const [pinModalOpen, setPinModalOpen] = useState(true);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
   const [unlockTrigger, setUnlockTrigger] = useState(0);
   const [meta, setMeta] = useState<DiaryMetadata | null>(null);
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
