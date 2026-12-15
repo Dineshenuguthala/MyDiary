@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { KeyRound, Lock, X } from 'lucide-react';
+import { KeyRound, Lock, ShieldCheck, X } from 'lucide-react';
+import {
+  changeDiaryPin,
+  verifyDiaryPin,
+  verifyPinChangeSecretWord,
+} from '../lib/diaryLock';
 
 interface DiaryLockModalProps {
   open: boolean;
@@ -7,44 +12,37 @@ interface DiaryLockModalProps {
   onUnlocked: () => void;
 }
 
-const DEFAULT_DIARY_PIN = '04102005';
-const CUSTOM_PIN_KEY = 'vellum_diary_pin_v1';
-
-function getActiveDiaryPin(): string {
-  try {
-    const saved = localStorage.getItem(CUSTOM_PIN_KEY);
-    if (saved && saved.trim().length >= 4) {
-      return saved.trim();
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return DEFAULT_DIARY_PIN;
-}
-
 export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [changeMode, setChangeMode] = useState(false);
-  const [currentPin, setCurrentPin] = useState('');
+  const [secretWord, setSecretWord] = useState('');
+  const [secretVerified, setSecretVerified] = useState(false);
   const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   if (!open) return null;
 
+  const resetChangeFlow = () => {
+    setSecretWord('');
+    setSecretVerified(false);
+    setNewPin('');
+    setConfirmPin('');
+    setChangeMode(false);
+    setError(null);
+  };
+
   const resetAndClose = () => {
     setPin('');
-    setCurrentPin('');
-    setNewPin('');
-    setError(null);
     setStatusMsg(null);
-    setChangeMode(false);
+    resetChangeFlow();
     onClose();
   };
 
   const handleUnlockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (pin.trim() !== getActiveDiaryPin()) {
+    if (!verifyDiaryPin(pin)) {
       setError('Incorrect PIN. Please try again.');
       setPin('');
       return;
@@ -55,37 +53,45 @@ export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProp
     onUnlocked();
   };
 
+  const handleVerifySecretSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!verifyPinChangeSecretWord(secretWord)) {
+      setError('Incorrect secret word. Only the diary owner can change the PIN.');
+      setSecretWord('');
+      return;
+    }
+    setError(null);
+    setSecretVerified(true);
+  };
+
   const handleChangePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (currentPin.trim() !== getActiveDiaryPin()) {
-      setError('Current PIN is incorrect.');
+    const result = changeDiaryPin({ secretWord, newPin, confirmPin });
+    if (!result.ok) {
+      setError(result.error);
       return;
     }
-    const trimmedNew = newPin.trim();
-    if (trimmedNew.length < 4) {
-      setError('New PIN must be at least 4 characters.');
-      return;
-    }
-    try {
-      localStorage.setItem(CUSTOM_PIN_KEY, trimmedNew);
-    } catch {
-      setError('Could not save new PIN in browser storage.');
-      return;
-    }
-    setCurrentPin('');
-    setNewPin('');
-    setError(null);
-    setChangeMode(false);
+    resetChangeFlow();
     setStatusMsg('Diary PIN updated. Enter your new PIN to open.');
   };
+
+  const modalTitle = !changeMode
+    ? 'Unlock Leather Diary'
+    : secretVerified
+      ? 'Change Diary PIN'
+      : 'Verify Secret Word';
 
   return (
     <div className="modal-backdrop" onClick={resetAndClose}>
       <div className="parchment-modal lock-modal" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-head">
           <h2>
-            <Lock size={17} className="burn-title-icon" />{' '}
-            {changeMode ? 'Change Diary PIN' : 'Unlock Leather Diary'}
+            {!changeMode ? (
+              <Lock size={17} className="burn-title-icon" />
+            ) : (
+              <ShieldCheck size={17} className="burn-title-icon" />
+            )}{' '}
+            {modalTitle}
           </h2>
           <button
             type="button"
@@ -136,6 +142,10 @@ export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProp
                 className="link-btn subtle"
                 onClick={() => {
                   setChangeMode(true);
+                  setSecretVerified(false);
+                  setSecretWord('');
+                  setNewPin('');
+                  setConfirmPin('');
                   setError(null);
                   setStatusMsg(null);
                 }}
@@ -145,13 +155,50 @@ export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProp
               </button>
             </div>
           </form>
+        ) : !secretVerified ? (
+          <form className="cloud-form" autoComplete="off" onSubmit={handleVerifySecretSubmit}>
+            <p className="modal-subtitle">
+              Enter your personal secret word to verify your identity before changing the diary PIN.
+            </p>
+            <label>
+              Secret Word
+              <input
+                type="password"
+                className="masked-pin-input"
+                autoComplete="new-password"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                autoFocus
+                required
+                placeholder="Enter secret word..."
+                value={secretWord}
+                onChange={(e) => {
+                  setSecretWord(e.target.value);
+                  if (error) setError(null);
+                }}
+              />
+            </label>
+
+            {error && <p className="burn-password-error">{error}</p>}
+
+            <div className="cloud-btn-row">
+              <button type="submit" className="primary-wax-btn">
+                <ShieldCheck size={14} />
+                <span>Verify Word</span>
+              </button>
+              <button type="button" className="brass-btn" onClick={resetChangeFlow}>
+                Back
+              </button>
+            </div>
+          </form>
         ) : (
           <form className="cloud-form" autoComplete="off" onSubmit={handleChangePinSubmit}>
             <p className="modal-subtitle">
-              Verify your current PIN to set a new PIN for opening the diary on this device.
+              Secret word verified. Set a new PIN for opening the diary on this device.
             </p>
             <label>
-              Current PIN
+              New PIN (4+ digits)
               <input
                 type="password"
                 className="masked-pin-input"
@@ -162,16 +209,17 @@ export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProp
                 spellCheck={false}
                 autoFocus
                 required
+                minLength={4}
                 placeholder="••••••••"
-                value={currentPin}
+                value={newPin}
                 onChange={(e) => {
-                  setCurrentPin(e.target.value);
+                  setNewPin(e.target.value);
                   if (error) setError(null);
                 }}
               />
             </label>
             <label>
-              New PIN (4+ digits)
+              Confirm New PIN
               <input
                 type="password"
                 className="masked-pin-input"
@@ -183,9 +231,9 @@ export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProp
                 required
                 minLength={4}
                 placeholder="••••••••"
-                value={newPin}
+                value={confirmPin}
                 onChange={(e) => {
-                  setNewPin(e.target.value);
+                  setConfirmPin(e.target.value);
                   if (error) setError(null);
                 }}
               />
@@ -197,14 +245,7 @@ export function DiaryLockModal({ open, onClose, onUnlocked }: DiaryLockModalProp
               <button type="submit" className="primary-wax-btn">
                 Save New PIN
               </button>
-              <button
-                type="button"
-                className="brass-btn"
-                onClick={() => {
-                  setChangeMode(false);
-                  setError(null);
-                }}
-              >
+              <button type="button" className="brass-btn" onClick={resetChangeFlow}>
                 Back
               </button>
             </div>
