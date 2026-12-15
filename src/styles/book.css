@@ -2008,6 +2008,12 @@ body,
   font-weight: 600;
 }
 
+.masked-pin-input {
+  width: 100%;
+  letter-spacing: 0.22em;
+  -webkit-text-security: disc;
+}
+
 .drive-setup-hint {
   margin: 0;
   font-size: 13px;

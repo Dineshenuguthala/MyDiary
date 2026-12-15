@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Feather, LockOpen } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Feather, Lock, LockOpen } from 'lucide-react';
 import { formatShortDate } from '../lib/dateUtils';
 
 interface ClosedDiaryCoverProps {
@@ -8,6 +8,9 @@ interface ClosedDiaryCoverProps {
   totalPages: number;
   lastEntryDate?: string;
   bookScale: number;
+  locked?: boolean;
+  unlockTrigger?: number;
+  onRequestUnlock?: () => void;
   onOpened: () => void;
 }
 
@@ -17,12 +20,33 @@ export function ClosedDiaryCover({
   totalPages,
   lastEntryDate,
   bookScale,
+  locked = false,
+  unlockTrigger = 0,
+  onRequestUnlock,
   onOpened,
 }: ClosedDiaryCoverProps) {
   const [isOpening, setIsOpening] = useState(false);
+  const prevUnlockTriggerRef = useRef(unlockTrigger);
+
+  useEffect(() => {
+    if (unlockTrigger <= prevUnlockTriggerRef.current) {
+      prevUnlockTriggerRef.current = unlockTrigger;
+      return;
+    }
+    prevUnlockTriggerRef.current = unlockTrigger;
+    setIsOpening(true);
+    const id = window.setTimeout(() => {
+      onOpened();
+    }, 640);
+    return () => window.clearTimeout(id);
+  }, [unlockTrigger, onOpened]);
 
   const handleOpenClick = () => {
     if (isOpening) return;
+    if (locked && onRequestUnlock) {
+      onRequestUnlock();
+      return;
+    }
     setIsOpening(true);
     window.setTimeout(() => {
       onOpened();
@@ -188,12 +212,20 @@ export function ClosedDiaryCover({
           {/* Interactive Brass Clasp Latch on Right Fore-Edge */}
           <div className={`cover-brass-clasp ${isOpening ? 'is-unlatched' : ''}`}>
             <span className="clasp-rivet" />
-            <LockOpen size={14} className="clasp-icon" />
+            {locked && !isOpening ? (
+              <Lock size={14} className="clasp-icon" />
+            ) : (
+              <LockOpen size={14} className="clasp-icon" />
+            )}
             <span className="clasp-rivet" />
           </div>
 
           <div className="cover-open-prompt">
-            <span>Click anywhere on the cover to unclasp &amp; open</span>
+            <span>
+              {locked
+                ? 'Click cover & enter PIN to unclasp & open'
+                : 'Click anywhere on the cover to unclasp & open'}
+            </span>
           </div>
         </div>
       </div>

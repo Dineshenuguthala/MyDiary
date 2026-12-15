@@ -49,7 +49,9 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 
 export function useVoiceDictation(opts: {
   scriptMode: ScriptMode;
+  onInterimTranscript?: (text: string) => void;
   onFinalTranscript: (text: string) => void;
+  onCallEnded?: () => void;
 }) {
   const [isOnCall, setIsOnCall] = useState(false);
   const [callSeconds, setCallSeconds] = useState(0);
@@ -60,17 +62,49 @@ export function useVoiceDictation(opts: {
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const activeCallRef = useRef(false);
   const scriptModeRef = useRef(opts.scriptMode);
+  const onInterimRef = useRef(opts.onInterimTranscript);
   const onFinalRef = useRef(opts.onFinalTranscript);
+  const onCallEndedRef = useRef(opts.onCallEnded);
+  const interimValueRef = useRef('');
+  const lastFinalRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
   useEffect(() => {
     scriptModeRef.current = opts.scriptMode;
+    onInterimRef.current = opts.onInterimTranscript;
     onFinalRef.current = opts.onFinalTranscript;
-  }, [opts.scriptMode, opts.onFinalTranscript]);
+    onCallEndedRef.current = opts.onCallEnded;
+  }, [opts.scriptMode, opts.onInterimTranscript, opts.onFinalTranscript, opts.onCallEnded]);
+
+  const commitFinalSafely = useCallback((rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean) return;
+    const now = Date.now();
+    // Guard against Android Chrome emitting duplicate consecutive final results
+    if (lastFinalRef.current.text === clean && now - lastFinalRef.current.at < 1200) {
+      return;
+    }
+    lastFinalRef.current = { text: clean, at: now };
+    interimValueRef.current = '';
+    setInterimText('');
+    onInterimRef.current?.('');
+    onFinalRef.current(clean);
+  }, []);
+
+  const flushPendingInterim = useCallback(() => {
+    const pending = interimValueRef.current.trim();
+    if (pending) {
+      commitFinalSafely(pending);
+    } else {
+      interimValueRef.current = '';
+      setInterimText('');
+      onInterimRef.current?.('');
+    }
+  }, [commitFinalSafely]);
 
   const stopCall = useCallback(() => {
+    const wasActive = activeCallRef.current;
     activeCallRef.current = false;
     setIsOnCall(false);
-    setInterimText('');
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onend = null;
@@ -80,20 +114,27 @@ export function useVoiceDictation(opts: {
       }
       recognitionRef.current = null;
     }
-  }, []);
+    flushPendingInterim();
+    if (wasActive) {
+      onCallEndedRef.current?.();
+    }
+  }, [flushPendingInterim]);
 
   const spawnRecognizer = useCallback(() => {
+    const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
     const startLoop = () => {
       const Ctor = getSpeechRecognitionCtor();
       if (!Ctor) {
-        setError('Speech-to-text requires Chrome, Edge, or Safari.');
+        setError('Voice-to-text requires Chrome, Edge, or Safari.');
         activeCallRef.current = false;
         setIsOnCall(false);
         return;
       }
 
       const rec = new Ctor();
-      rec.continuous = true;
+      // Android Chrome often duplicates/stalls results when continuous=true; single-utterance loop is reliable
+      rec.continuous = !isAndroid;
       rec.interimResults = true;
       rec.lang = scriptModeRef.current === 'telugu' ? 'te-IN' : 'en-IN';
 
@@ -103,34 +144,42 @@ export function useVoiceDictation(opts: {
           const res = event.results[i];
           const transcript = res[0]?.transcript ?? '';
           if (res.isFinal) {
-            const clean = transcript.trim();
-            if (clean) {
-              onFinalRef.current(clean);
-            }
+            commitFinalSafely(transcript);
           } else {
             interim += transcript;
           }
         }
-        setInterimText(interim.trim());
+        const cleanInterim = interim.trim();
+        interimValueRef.current = cleanInterim;
+        setInterimText(cleanInterim);
+        onInterimRef.current?.(cleanInterim);
       };
 
       rec.onerror = (evt) => {
         if (evt.error === 'not-allowed' || evt.error === 'service-not-allowed') {
-          setError('Microphone access was denied for speech-to-text.');
+          setError('Microphone permission denied. Please allow mic access in browser settings.');
           stopCall();
+        } else if (evt.error === 'audio-capture') {
+          setError('No microphone detected or mic is in use by another app.');
+          stopCall();
+        } else if (evt.error === 'network') {
+          setError('Voice recognition needs an internet connection.');
         } else if (evt.error !== 'no-speech' && evt.error !== 'aborted') {
           setError(`Voice dictation error: ${evt.error}`);
         }
       };
 
-      // Keep continuous "call" alive across browser silence timeouts
+      // Flush any uncommitted interim speech on pause/end, then respawn if call is still active
       rec.onend = () => {
+        if (interimValueRef.current.trim()) {
+          flushPendingInterim();
+        }
         if (activeCallRef.current) {
           window.setTimeout(() => {
             if (activeCallRef.current) {
               startLoop();
             }
-          }, 120);
+          }, isAndroid ? 90 : 120);
         }
       };
 
@@ -143,16 +192,17 @@ export function useVoiceDictation(opts: {
     };
 
     startLoop();
-  }, [stopCall]);
+  }, [commitFinalSafely, flushPendingInterim, stopCall]);
 
   const startCall = useCallback(() => {
     setError(null);
     if (!getSpeechRecognitionCtor()) {
-      setError('Speech-to-text is not supported in this browser (try Chrome or Edge).');
+      setError('Voice-to-text is not supported in this browser (use Chrome, Edge, or Safari).');
       return;
     }
     activeCallRef.current = true;
     setCallSeconds(0);
+    interimValueRef.current = '';
     setInterimText('');
     setIsOnCall(true);
     spawnRecognizer();

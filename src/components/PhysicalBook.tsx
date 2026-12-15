@@ -34,6 +34,7 @@ export interface PhysicalBookHandle {
   goToPage: (pageNumber: number, animate?: boolean) => void;
   focusPage: (pageNumber: number, blockIndex?: number, inlineOffset?: number) => void;
   focusPageEnd: (pageNumber: number) => void;
+  setDictationInterim: (pageNumber: number, text: string) => void;
   appendDictatedText: (pageNumber: number, text: string) => void;
   syncPageEditor: (pageNumber: number, content: JSONContent) => void;
 }
@@ -407,6 +408,9 @@ export const PhysicalBook = forwardRef<PhysicalBookHandle, PhysicalBookProps>(
               applyPendingFocusOrDirect(pageNumber, 0, 0, true);
             }, 15);
           }
+        },
+        setDictationInterim(pageNumber: number, text: string) {
+          editorHandlesRef.current.get(pageNumber)?.setDictationInterim(text);
         },
         appendDictatedText(pageNumber: number, text: string) {
           editorHandlesRef.current.get(pageNumber)?.appendDictatedText(text);

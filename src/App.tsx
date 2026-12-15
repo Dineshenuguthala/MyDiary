@@ -14,6 +14,9 @@ const CloudSyncModal = lazy(() =>
 const DeskTray = lazy(() =>
   import('./components/DeskTray').then((m) => ({ default: m.DeskTray }))
 );
+const DiaryLockModal = lazy(() =>
+  import('./components/DiaryLockModal').then((m) => ({ default: m.DiaryLockModal }))
+);
 const PhysicalBook = lazy(() =>
   import('./components/PhysicalBook').then((m) => ({ default: m.PhysicalBook }))
 );
@@ -156,6 +159,9 @@ function computeResponsiveLayout(stableHeight?: number): {
 export function App() {
   const [loaded, setLoaded] = useState(false);
   const [isBookOpen, setIsBookOpen] = useState(false);
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [unlockTrigger, setUnlockTrigger] = useState(0);
   const [meta, setMeta] = useState<DiaryMetadata | null>(null);
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
   const [pages, setPages] = useState<DiaryPageData[]>([]);
@@ -1367,16 +1373,36 @@ export function App() {
     scheduleCloudSync();
   }, [scheduleCloudSync]);
 
-  // Call-style continuous speech-to-text stored directly as page text
+  // Call-style real-time speech-to-text streamed onto the active page & saved as text
+  const handleInterimPhrase = useCallback((phrase: string) => {
+    setWritingMode('type');
+    bookRef.current?.setDictationInterim(activePageRef.current, phrase);
+  }, []);
+
   const handleDictatedPhrase = useCallback((phrase: string) => {
     setWritingMode('type');
     bookRef.current?.appendDictatedText(activePageRef.current, phrase);
   }, []);
 
+  const handleVoiceCallEnded = useCallback(() => {
+    if (dirtySyncRef.current) {
+      flushCloudSyncNow();
+    }
+  }, [flushCloudSyncNow]);
+
   const voiceCall = useVoiceDictation({
     scriptMode: (meta?.scriptMode ?? 'english') as ScriptMode,
+    onInterimTranscript: handleInterimPhrase,
     onFinalTranscript: handleDictatedPhrase,
+    onCallEnded: handleVoiceCallEnded,
   });
+
+  const handleToggleVoiceCall = useCallback(() => {
+    if (!voiceCall.isOnCall) {
+      setWritingMode('type');
+    }
+    voiceCall.toggleCall();
+  }, [voiceCall]);
 
   const handlePlayVoiceNote = useCallback(
     async (note: VoiceNoteMeta) => {
@@ -1528,6 +1554,9 @@ export function App() {
               totalPages={pages.length}
               lastEntryDate={lastEntryDate}
               bookScale={layout.closedScale}
+              locked={!isUnlocked}
+              unlockTrigger={unlockTrigger}
+              onRequestUnlock={() => setPinModalOpen(true)}
               onOpened={handleOpenBookFromCover}
             />
           </main>
@@ -1574,9 +1603,14 @@ export function App() {
             }}
             onCloseBook={() => {
               voiceCall.stopCall();
+              if (dirtySyncRef.current) {
+                flushCloudSyncNow();
+              }
               setIsBookOpen(false);
+              setIsUnlocked(false);
+              setUnlockTrigger(0);
             }}
-            onToggleVoiceCall={voiceCall.toggleCall}
+            onToggleVoiceCall={handleToggleVoiceCall}
             onPrevSpread={() => bookRef.current?.flipPrev('bottom')}
             onNextSpread={() => bookRef.current?.flipNext('bottom')}
             onGoToPage={(num) => bookRef.current?.goToPage(num, true)}
@@ -1635,6 +1669,7 @@ export function App() {
         {cloudOpen && (
           <CloudSyncModal
             open={cloudOpen}
+            isLocked={!isUnlocked}
             googleEmail={googleEmail}
             driveFolderId={driveFolderId}
             syncError={syncError}
@@ -1643,6 +1678,18 @@ export function App() {
             onGoogleConnected={handleGoogleConnected}
             onExportBackup={handleExportBackup}
             onImportBackup={handleImportBackup}
+          />
+        )}
+
+        {pinModalOpen && (
+          <DiaryLockModal
+            open={pinModalOpen}
+            onClose={() => setPinModalOpen(false)}
+            onUnlocked={() => {
+              setIsUnlocked(true);
+              setPinModalOpen(false);
+              setUnlockTrigger((n) => n + 1);
+            }}
           />
         )}
 

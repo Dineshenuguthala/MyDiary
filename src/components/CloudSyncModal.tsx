@@ -19,6 +19,7 @@ import {
 
 interface CloudSyncModalProps {
   open: boolean;
+  isLocked?: boolean;
   googleEmail: string | null;
   driveFolderId: string | null;
   syncError: string | null;
@@ -31,6 +32,7 @@ interface CloudSyncModalProps {
 
 export function CloudSyncModal({
   open,
+  isLocked = false,
   googleEmail,
   driveFolderId,
   syncError,
@@ -320,30 +322,32 @@ export function CloudSyncModal({
               </div>
             )}
 
-            <div className="backup-divider-row">
-              <span>Or save / restore a portable diary file for Drive:</span>
-              <div className="cloud-btn-row">
-                <button type="button" className="brass-btn" onClick={onExportBackup}>
-                  <Download size={13} />
-                  <span>Export Diary (.json)</span>
-                </button>
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  style={{ display: 'none' }}
-                  onChange={handleImportPicked}
-                />
-                <button
-                  type="button"
-                  className="brass-btn"
-                  onClick={() => importInputRef.current?.click()}
-                >
-                  <Upload size={13} />
-                  <span>Import Backup</span>
-                </button>
+            {!isLocked && (
+              <div className="backup-divider-row">
+                <span>Or save / restore a portable diary file for Drive:</span>
+                <div className="cloud-btn-row">
+                  <button type="button" className="brass-btn" onClick={onExportBackup}>
+                    <Download size={13} />
+                    <span>Export Diary (.json)</span>
+                  </button>
+                  <input
+                    ref={importInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleImportPicked}
+                  />
+                  <button
+                    type="button"
+                    className="brass-btn"
+                    onClick={() => importInputRef.current?.click()}
+                  >
+                    <Upload size={13} />
+                    <span>Import Backup</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </>
         ) : (
           <>

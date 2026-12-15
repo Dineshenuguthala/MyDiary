@@ -22,6 +22,7 @@ import type { InkColor, ScriptMode } from '../types/diary';
 export interface PageEditorHandle {
   focusAt: (blockIndex: number, inlineOffset: number) => void;
   focusEnd: () => void;
+  setDictationInterim: (text: string) => void;
   appendDictatedText: (text: string) => void;
   syncExternalContent: (content: JSONContent) => void;
   checkOverflowNow: () => void;
@@ -102,6 +103,7 @@ export const PageEditor = forwardRef<PageEditorHandle, PageEditorProps>(
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const isApplyingSplitRef = useRef(false);
+    const dictationRangeRef = useRef<{ from: number; to: number } | null>(null);
     const lastContentJsonRef = useRef<string>(JSON.stringify(content));
     const lastTypedAtRef = useRef(0);
     const scriptModeRef = useRef<ScriptMode>(scriptMode);
@@ -326,7 +328,7 @@ export const PageEditor = forwardRef<PageEditorHandle, PageEditorProps>(
 
     // Sync external content changes (e.g. from cascade overflow or Supabase cloud sync)
     useEffect(() => {
-      if (!editor || editor.isDestroyed || isApplyingSplitRef.current) return;
+      if (!editor || editor.isDestroyed || isApplyingSplitRef.current || dictationRangeRef.current) return;
       const incoming = JSON.stringify(content);
       if (incoming !== lastContentJsonRef.current) {
         lastContentJsonRef.current = incoming;
@@ -360,15 +362,89 @@ export const PageEditor = forwardRef<PageEditorHandle, PageEditorProps>(
           editor.commands.focus('end');
           requestAnimationFrame(() => reportCursor(editor, false));
         },
-        appendDictatedText(text: string) {
-          if (!editor || editor.isDestroyed || !text.trim()) return;
+        setDictationInterim(text: string) {
+          if (!editor || editor.isDestroyed) return;
+          if (!editor.isEditable) editor.setEditable(true);
           const clean = text.trim();
           const { doc } = editor.state;
-          const endPos = Math.max(1, doc.content.size - 1);
-          const prevChar =
-            endPos > 1 ? doc.textBetween(Math.max(0, endPos - 1), endPos) : '';
-          const needsSpace = prevChar.length > 0 && !/\s/.test(prevChar);
+          const maxPos = Math.max(1, doc.content.size - 1);
+
+          isApplyingSplitRef.current = true;
+          try {
+            if (dictationRangeRef.current) {
+              const from = Math.max(1, Math.min(dictationRangeRef.current.from, maxPos));
+              const to = Math.max(from, Math.min(dictationRangeRef.current.to, maxPos));
+              if (!clean) {
+                if (to > from) {
+                  editor.view.dispatch(
+                    editor.state.tr
+                      .delete(from, to)
+                      .setMeta('addToHistory', false)
+                      .setMeta('skipInkAnimation', true)
+                  );
+                }
+                dictationRangeRef.current = null;
+              } else {
+                const prevChar = from > 1 ? doc.textBetween(Math.max(0, from - 1), from) : '';
+                const needsSpace = prevChar.length > 0 && !/\s/.test(prevChar);
+                const inserted = (needsSpace ? ' ' : '') + clean;
+                editor.view.dispatch(
+                  editor.state.tr
+                    .insertText(inserted, from, to)
+                    .setMeta('addToHistory', false)
+                    .setMeta('skipInkAnimation', true)
+                );
+                dictationRangeRef.current = { from, to: from + inserted.length };
+              }
+            } else if (clean) {
+              const prevChar = maxPos > 1 ? doc.textBetween(Math.max(0, maxPos - 1), maxPos) : '';
+              const needsSpace = prevChar.length > 0 && !/\s/.test(prevChar);
+              const inserted = (needsSpace ? ' ' : '') + clean;
+              editor.view.dispatch(
+                editor.state.tr
+                  .insertText(inserted, maxPos, maxPos)
+                  .setMeta('addToHistory', false)
+                  .setMeta('skipInkAnimation', true)
+              );
+              dictationRangeRef.current = { from: maxPos, to: maxPos + inserted.length };
+            }
+          } finally {
+            isApplyingSplitRef.current = false;
+          }
+          requestAnimationFrame(() => reportCursor(editor, true));
+        },
+        appendDictatedText(text: string) {
+          if (!editor || editor.isDestroyed) return;
+          if (!editor.isEditable) editor.setEditable(true);
+          const clean = text.trim();
+          const { doc } = editor.state;
+          const maxPos = Math.max(1, doc.content.size - 1);
           lastTypedAtRef.current = Date.now();
+
+          if (dictationRangeRef.current) {
+            const from = Math.max(1, Math.min(dictationRangeRef.current.from, maxPos));
+            const to = Math.max(from, Math.min(dictationRangeRef.current.to, maxPos));
+            dictationRangeRef.current = null;
+            if (!clean) {
+              if (to > from) {
+                editor.chain().deleteRange({ from, to }).run();
+              }
+              return;
+            }
+            const prevChar = from > 1 ? doc.textBetween(Math.max(0, from - 1), from) : '';
+            const needsSpace = prevChar.length > 0 && !/\s/.test(prevChar);
+            editor
+              .chain()
+              .focus()
+              .insertContentAt({ from, to }, (needsSpace ? ' ' : '') + clean)
+              .run();
+            requestAnimationFrame(() => reportCursor(editor, true));
+            return;
+          }
+
+          if (!clean) return;
+          const prevChar = maxPos > 1 ? doc.textBetween(Math.max(0, maxPos - 1), maxPos) : '';
+          const needsSpace = prevChar.length > 0 && !/\s/.test(prevChar);
           editor
             .chain()
             .focus('end')
@@ -378,6 +454,7 @@ export const PageEditor = forwardRef<PageEditorHandle, PageEditorProps>(
         },
         syncExternalContent(nextContent: JSONContent) {
           if (!editor || editor.isDestroyed) return;
+          dictationRangeRef.current = null;
           const serialized = JSON.stringify(nextContent);
           lastContentJsonRef.current = serialized;
           isApplyingSplitRef.current = true;
